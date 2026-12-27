@@ -5,5 +5,6 @@ Eles vivem numa planilha "Planejamento (app)" no Google Drive de quem entra, e o
 enxerga arquivos que ele mesmo criou (permissão `drive.file`).
 
 - `config.js`: ID do cliente OAuth do Google.
-- `app.js`: visões de mês, semana e ano; `moon.js`: fases da lua calculadas no aparelho.
+- `app.js`: calendário (mês, dia, semana, ano, busca); `moon.js`: fases da lua calculadas no aparelho.
+- Previsão do tempo (opcional): [Open-Meteo](https://open-meteo.com/), com a localização arredondada.
 - Publicação: GitHub Pages, branch `main`, pasta raiz.

@@ -24,8 +24,8 @@ let data = store.get("data") || { semanas: [], dias: [], itens: [] };
 let token = store.get("token");
 let sheetId = store.get("sheetId");
 let client = null, waiting = null;
-let view = "mes", sel = iso(new Date());
-const drafts = {};
+let view = "mes", sel = iso(new Date()), full = false; // full: mês recolhido, dia inteiro na tela
+let wx = store.get("wx"); // clima: {lat, lon, at, days}
 
 // ---------- login ----------
 const tokenOk = () => token && token.exp > Date.now() + 60000;
@@ -113,105 +113,149 @@ function toggle(item) {
 }
 
 // ---------- datas ----------
-const MONTHS = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+const SHORT = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 const WEEKDAYS = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
 const pad = n => String(n).padStart(2, "0");
 const at = s => new Date(s + "T12:00:00");
 const addDays = (s, n) => { const d = at(s); d.setDate(d.getDate() + n); return iso(d); };
 const mondayOf = s => addDays(s, -((at(s).getDay() + 6) % 7));
 const br = s => s.slice(8) + "/" + s.slice(5, 7);
+const short = s => +s.slice(8) + " de " + SHORT[+s.slice(5, 7) - 1];
+const cap = t => t[0].toUpperCase() + t.slice(1);
 const today = () => iso(new Date());
+const desktop = () => matchMedia("(min-width: 1000px)").matches;
 
-// ---------- tela ----------
-function mins(h) { const m = String(h).match(/^(\d+)h(\d*)\s*às\s*(\d+)h(\d*)/); return m ? (+m[3] * 60 + +(m[4] || 0)) - (+m[1] * 60 + +(m[2] || 0)) : 0; }
+// ---------- itens ----------
+function parseHora(h) {
+  const m = String(h).match(/^(\d{1,2})h(\d{2})?(?:\s*às\s*(\d{1,2})h(\d{2})?)?$/);
+  if (!m) return { label: h ? cap(String(h).toLowerCase()) : "", range: "", start: h === "MANHÃ" ? 360 : 1290, mins: 0 };
+  const t = (a, b) => pad(a) + ":" + (b || "00");
+  const start = +m[1] * 60 + +(m[2] || 0);
+  return { label: t(m[1], m[2]), range: m[3] ? t(m[1], m[2]) + " - " + t(m[3], m[4]) : "", start, mins: m[3] ? +m[3] * 60 + +(m[4] || 0) - start : 0 };
+}
 const fmt = n => Math.floor(n / 60) + "h" + (n % 60 ? pad(n % 60) : "");
-const isDesk = c => c.cat === "est" && c.mesa !== "0";
-const deskMins = list => list.filter(c => c.tipo === "card" && isDesk(c)).reduce((t, c) => t + mins(c.hora), 0);
+const deskMins = list => list.filter(c => c.tipo === "card" && c.cat === "est" && c.mesa !== "0").reduce((t, c) => t + parseHora(c.hora).mins, 0);
 const infoOf = date => data.dias.find(d => d.data === date) || {};
+const colorOf = x => x.tipo !== "card" || x.cat === "com" || !CATS.includes(x.cat) ? "com" : x.cat;
+// Ordem da tela e das barrinhas: tarefas de dia inteiro primeiro, depois por horário.
 function byDate() {
   const m = {};
   for (const x of data.itens) if (!yes(x.apagado)) (m[x.data] ||= []).push(x);
-  for (const k in m) m[k].sort((a, b) => (+a.ordem || 0) - (+b.ordem || 0));
+  const key = x => x.tipo === "card" ? parseHora(x.hora).start : -1;
+  for (const k in m) m[k].sort((a, b) => key(a) - key(b) || (+a.ordem || 0) - (+b.ordem || 0));
   return m;
 }
-// O que aparece escrito no quadradinho do dia: compromissos e itens do checklist, não a rotina.
-function highlights(date, list) {
-  const main = list.filter(x => x.tipo === "card" && x.cat === "com").map(x => ({ t: x.titulo, c: "com", done: yes(x.feito) }));
-  const tag = infoOf(date).tag;
-  if (!main.length && tag) main.push({ t: tag, c: "com" });
-  const rest = list.filter(x => x.tipo !== "card").sort((a, b) => yes(b.alerta) - yes(a.alerta))
-    .map(x => ({ t: x.titulo, c: yes(x.alerta) ? "com" : "own", done: yes(x.feito) }));
-  return main.concat(rest);
+
+const svg = (d, cls) => {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", cls); s.setAttribute("aria-hidden", "true"); p.setAttribute("d", d); s.append(p); return s;
+};
+const ICON_CAL = "M7 2h2v2h6V2h2v2h1a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h1zm0 9v2h10v-2zm0 5v2h6v-2z";
+
+// ---------- clima (Open-Meteo), só depois que ela liberar a localização ----------
+function wxIcon(code) {
+  if (code <= 1) return el("span", "wxi sun");
+  return el("span", "wxi", code <= 3 ? "⛅" : code <= 48 ? "🌫️" : code >= 95 ? "⛈️" : code >= 71 && code <= 77 ? "🌨️" : "🌧️");
+}
+async function loadWeather(force) {
+  if (!wx?.lat || (!force && wx.at && Date.now() - wx.at < 3 * 36e5)) return;
+  try {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${wx.lat}&longitude=${wx.lon}&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7`);
+    if (!r.ok) return;
+    const d = (await r.json()).daily;
+    wx.days = Object.fromEntries(d.time.map((t, i) => [t, { code: d.weather_code[i], max: Math.round(d.temperature_2m_max[i]), min: Math.round(d.temperature_2m_min[i]) }]));
+    wx.at = Date.now(); store.set("wx", wx); render();
+  } catch {} // sem internet: fica a última previsão guardada
+}
+function enableWeather() {
+  if (!navigator.geolocation) return toast("Este aparelho não informa a localização.");
+  navigator.geolocation.getCurrentPosition(p => {
+    // arredondado (cerca de 10 km) antes de guardar ou enviar
+    wx = { lat: p.coords.latitude.toFixed(1), lon: p.coords.longitude.toFixed(1) };
+    store.set("wx", wx); loadWeather(true); render();
+  }, () => toast("Sem a permissão de localização não dá para mostrar o clima."));
 }
 
-function check(cls, item, content) {
-  const on = yes(item.feito);
-  const b = el("button", cls + (on ? " on" : "")); b.type = "button"; b.setAttribute("aria-pressed", on);
-  b.append(el("span", "box", on ? "✓" : ""), content); b.onclick = () => toggle(item); return b;
+// ---------- tela ----------
+function removeExtra(item) {
+  run(async () => { await setCell(item.id, COL_APAGADO, "1"); const n = data.itens.find(x => x.id === item.id); if (n) n.apagado = "1"; });
 }
 
-function dayCard(date, list, cls) {
-  const info = infoOf(date), moon = moonOf(date), name = WEEKDAYS[at(date).getDay()];
-  const col = el("section", "day" + cls), head = el("div", "dh"), body = el("div", "body");
-  head.append(el("b", null, name + " " + br(date)), el("small", null, [moon && moon.icon + " " + moon.name, info.tag].filter(Boolean).join(" · ")));
-  col.append(head, body);
-  if (deskMins(list)) body.append(el("div", "mesa est", "Mesa: " + fmt(deskMins(list))));
-  for (const c of list.filter(x => x.tipo === "card")) {
-    const t = el("span", "tx"); t.append(el("em", null, c.hora), el("b", null, c.titulo)); if (c.sub) t.append(el("small", null, c.sub));
-    body.append(check("item " + (CATS.includes(c.cat) ? c.cat : "cas"), c, t));
+function taskCard(c) {
+  const on = yes(c.feito), row = el("div", "task" + (on ? " done" : ""));
+  const b = el("button", "tbtn"); b.type = "button"; b.setAttribute("aria-pressed", on);
+  const t = el("span", "tx"); t.append(el("b", null, (on ? "☑ " : "☐ ") + c.titulo), el("small", null, "Todo o dia"));
+  b.append(svg(ICON_CAL, "cal-ic"), t); b.onclick = () => toggle(c); row.append(b);
+  if (c.tipo === "extra") {
+    const del = el("button", "del", "✕"); del.type = "button"; del.setAttribute("aria-label", "Apagar item");
+    del.onclick = () => { if (!del.dataset.sure) { del.dataset.sure = 1; del.textContent = "Apagar?"; return; } removeExtra(c); };
+    row.append(del);
   }
-  body.append(el("h3", null, "CHECKLIST"));
-  for (const c of list.filter(x => x.tipo !== "card")) {
-    const b = check("chk" + (yes(c.alerta) ? " al" : ""), c, el("span", "tx", c.titulo));
-    if (c.tipo !== "extra") { body.append(b); continue; }
-    const row = el("div", "row"), del = el("button", "del", "✕");
-    del.type = "button"; del.setAttribute("aria-label", "Apagar item");
-    del.onclick = () => {
-      if (!del.dataset.sure) { del.dataset.sure = 1; del.textContent = "Apagar?"; return; }
-      run(async () => { await setCell(c.id, COL_APAGADO, "1"); const n = data.itens.find(x => x.id === c.id); if (n) n.apagado = "1"; });
-    };
-    row.append(b, del); body.append(row);
-  }
-  const f = el("form"), inp = el("input"), add = el("button", null, "+");
-  inp.placeholder = "Novo item"; inp.setAttribute("aria-label", "Novo item em " + br(date)); inp.dataset.day = date; inp.maxLength = 300;
-  inp.value = drafts[date] || ""; inp.oninput = () => drafts[date] = inp.value;
-  add.setAttribute("aria-label", "Adicionar");
-  f.append(inp, add);
-  f.onsubmit = e => {
-    e.preventDefault();
-    const titulo = inp.value.trim(); if (!titulo) return;
-    const item = { id: "x" + Date.now().toString(36), semana: mondayOf(date), data: date, tipo: "extra", titulo, ordem: String(Date.now()) };
-    run(async () => {
-      await api(`${SHEETS}/${sheetId}/values/itens:append?valueInputOption=RAW`, "POST", { values: [TABS.itens.map(k => item[k] ?? "")] });
-      data.itens.push(item); drafts[date] = "";
-    });
-  };
-  body.append(f);
-  return col;
+  return row;
+}
+
+function eventRow(c) {
+  const on = yes(c.feito), h = parseHora(c.hora);
+  const b = el("button", "ev " + colorOf(c) + (on ? " done" : "")); b.type = "button"; b.setAttribute("aria-pressed", on);
+  const t = el("span", "tx"); t.append(el("b", null, (on ? "✓ " : "") + c.titulo));
+  const sub = [h.range, c.sub].filter(Boolean).join(" · "); if (sub) t.append(el("small", null, sub));
+  b.append(el("time", null, h.label), el("i"), t); b.onclick = () => toggle(c);
+  return b;
+}
+
+function eventsOf(list) {
+  const box = el("div");
+  for (const c of list) box.append(c.tipo === "card" ? eventRow(c) : taskCard(c));
+  if (!list.length) box.append(el("p", "empty", "Sem eventos"));
+  return box;
+}
+
+function dayPanel(date, list) {
+  const panel = el("section"), d = at(date), info = infoOf(date), moon = moonOf(date);
+  panel.id = "day"; panel.dataset.date = date;
+  const head = el("button", "dhead" + (d.getDay() === 0 ? " sunday" : "")); head.type = "button";
+  head.append(el("span", "n", String(d.getDate())), el("span", "w", WEEKDAYS[d.getDay()].slice(0, 3).toUpperCase() + "."));
+  if (info.tag) head.append(el("span", "tag", info.tag));
+  head.onclick = () => setFull(!full);
+  const line = el("div", "wx"), f = wx?.days?.[date];
+  if (f) line.append(wxIcon(f.code), el("span", null, f.max + "°/" + f.min + "°C"));
+  if (!wx?.lat) { const b = el("button", "link", "Mostrar o clima"); b.type = "button"; b.onclick = enableWeather; line.append(el("span", "wxi sun"), b); }
+  if (moon) line.append(el("span", null, moon.icon + " " + moon.name));
+  if (deskMins(list)) line.append(el("span", "mesa", "Mesa " + fmt(deskMins(list))));
+  panel.append(head, line, eventsOf(list));
+  return panel;
 }
 
 function renderMonth(root) {
   const y = at(sel).getFullYear(), m = at(sel).getMonth(), items = byDate(), now = today();
-  $("title").textContent = MONTHS[m] + " " + y;
-  const grid = el("div", "grid");
-  for (const w of "DSTQQSS") grid.append(el("div", "wd", w));
+  $("title").textContent = MONTHS[m] + (y === at(now).getFullYear() ? "" : " " + y);
+  const cal = el("div", "cal"), wd = el("div", "wdays");
+  for (const w of "DSTQQSS") wd.append(el("span", null, w));
+  cal.append(wd);
   const off = new Date(y, m, 1, 12).getDay(), start = addDays(`${y}-${pad(m + 1)}-01`, -off);
-  const cells = Math.ceil((off + new Date(y, m + 1, 0).getDate()) / 7) * 7;
-  for (let i = 0; i < cells; i++) {
-    const day = addDays(start, i), list = items[day] || [], moon = moonOf(day), h = highlights(day, list);
-    const cell = el("button", "cell" + (at(day).getMonth() !== m ? " out" : "") + (day === now ? " today" : "") + (day === sel ? " sel" : ""));
-    cell.type = "button"; cell.dataset.date = day;
-    cell.setAttribute("aria-label", [br(day), moon?.name, ...h.map(x => x.t)].filter(Boolean).join(", "));
-    const num = el("span", "num"); num.append(el("b", null, String(+day.slice(8))));
-    if (moon) num.append(el("i", null, moon.icon));
-    cell.append(num);
-    for (const x of h.slice(0, 3)) cell.append(el("span", "chip " + x.c + (x.done ? " done" : ""), x.t));
-    if (h.length > 3) cell.append(el("span", "more", "+" + (h.length - 3)));
-    if (deskMins(list)) cell.append(el("span", "mh", fmt(deskMins(list))));
-    cell.onclick = () => { sel = day; render(); };
-    grid.append(cell);
+  const weeks = Math.ceil((off + new Date(y, m + 1, 0).getDate()) / 7);
+  for (let w = 0; w < weeks; w++) {
+    const row = el("div", "wk");
+    for (let i = 0; i < 7; i++) {
+      const day = addDays(start, w * 7 + i), list = items[day] || [], moon = moonOf(day), f = wx?.days?.[day];
+      const cell = el("button", "cell" + (list.length ? " " + colorOf(list[0]) : "") + (at(day).getMonth() !== m ? " out" : "") +
+        (i === 0 ? " sunday" : "") + (day === now ? " today" : "") + (day === sel ? " sel" : ""));
+      cell.type = "button"; cell.dataset.date = day;
+      cell.setAttribute("aria-label", [br(day), moon?.name, ...list.map(x => x.titulo)].filter(Boolean).join(", "));
+      if (moon) cell.append(el("span", "moon", moon.icon));
+      const num = el("span", "num"); num.append(el("b", null, String(+day.slice(8))));
+      if (f) num.append(wxIcon(f.code));
+      const bars = el("span", "bars");
+      for (const x of list.slice(0, 4)) bars.append(el("i", colorOf(x) + (yes(x.feito) ? " done" : "")));
+      cell.append(num, bars);
+      cell.onclick = () => { sel = day; render(); };
+      row.append(cell);
+      if (day === sel) row.classList.add("cur");
+    }
+    cal.append(row);
   }
-  root.append(grid, dayCard(sel, items[sel] || [], ""));
+  root.append(cal, dayPanel(sel, items[sel] || []));
 }
 
 function renderWeek(root) {
@@ -220,8 +264,7 @@ function renderWeek(root) {
   const moons = el("div", "sub", dates.filter(moonOf).map(d => `${moonOf(d).icon} ${moonOf(d).name}: ${WEEKDAYS[at(d).getDay()].toLowerCase()} ${br(d)}`).join(" · "));
   const all = dates.flatMap(d => items[d] || []);
   const total = deskMins(all), done = deskMins(all.filter(c => yes(c.feito)));
-  const hours = el("div", "sub", "Horas de mesa: " + fmt(done) + " feitas de " + fmt(total));
-  hours.id = "hours";
+  const hours = el("div", "sub", "Horas de mesa: " + fmt(done) + " feitas de " + fmt(total)); hours.id = "hours";
   const prog = el("div", "prog"), bar = el("i"); bar.style.width = (total ? 100 * done / total : 0) + "%"; prog.append(bar);
   const tabs = el("div"), week = el("div"); tabs.id = "tabs"; week.id = "week";
   for (const d of dates) {
@@ -230,7 +273,9 @@ function renderWeek(root) {
     tab.append(el("div", null, WEEKDAYS[at(d).getDay()].slice(0, 3)), el("div", null, d.slice(8)));
     tab.onclick = () => { sel = d; render(); };
     tabs.append(tab);
-    week.append(dayCard(d, items[d] || [], cls));
+    const col = el("section", "col" + cls);
+    col.append(el("h3", null, WEEKDAYS[at(d).getDay()] + " " + br(d)), eventsOf(items[d] || []));
+    week.append(col);
   }
   root.append(moons, hours, prog, tabs, week, el("footer", null, data.semanas.find(s => s.id === mon)?.rodape || ""));
 }
@@ -242,26 +287,31 @@ function renderYear(root) {
     const b = el("button", "mini"); b.type = "button"; b.dataset.month = m + 1;
     b.setAttribute("aria-label", MONTHS[m] + " de " + y);
     const g = el("span", "mg");
-    for (const w of "DSTQQSS") g.append(el("span", "wd", w));
+    for (const w of "DSTQQSS") g.append(el("span", "w", w));
     for (let i = new Date(y, m, 1, 12).getDay(); i > 0; i--) g.append(el("span"));
     for (let k = 1, n = new Date(y, m + 1, 0).getDate(); k <= n; k++) {
       const day = `${y}-${pad(m + 1)}-${pad(k)}`;
-      g.append(el("span", (day === now ? "today " : "") + (highlights(day, items[day] || []).length ? "has" : ""), String(k)));
+      g.append(el("span", (day === now ? "today " : "") + (items[day] ? "has" : ""), String(k)));
     }
-    b.append(el("strong", null, MONTHS[m]), g);
-    b.onclick = () => { view = "mes"; sel = monthDay(y, m); render(); scrollTo(0, 0); };
+    b.append(el("strong", null, cap(MONTHS[m])), g);
+    b.onclick = () => { view = "mes"; full = false; sel = monthDay(y, m); render(); };
     root.append(b);
   }
 }
 
 function render() {
+  const root = $("view"), old = $("day"), keep = old && { date: old.dataset.date, top: old.scrollTop }, rootTop = root.scrollTop, was = root.dataset.view;
   $("login").hidden = !window.CLIENT_ID || tokenOk();
   $("login").textContent = data.itens.length ? "Entrar para atualizar" : "Entrar com o Google";
-  const focusDay = document.activeElement?.dataset?.day;
-  const root = $("view"); root.textContent = ""; root.className = view;
-  for (const b of $("views").children) b.setAttribute("aria-pressed", b.dataset.v === view);
+  root.textContent = ""; root.dataset.view = view; root.className = view + (full && view === "mes" ? " dia" : "");
   ({ mes: renderMonth, semana: renderWeek, ano: renderYear })[view](root);
-  if (focusDay) root.querySelector(`input[data-day="${focusDay}"]`)?.focus();
+  if (keep && $("day")?.dataset.date === keep.date) $("day").scrollTop = keep.top;
+  root.scrollTop = was === view ? rootTop : 0;
+  $("now").firstElementChild.textContent = String(at(today()).getDate());
+  $("add").hidden = view === "ano";
+  $("new").placeholder = "Adic. em " + short(sel) + ".";
+  for (const b of $("drawer").querySelectorAll("[data-v]")) b.setAttribute("aria-current", b.dataset.v === view);
+  $("wx-on").textContent = wx?.lat ? "Atualizar o clima" : "Mostrar o clima";
 }
 
 // ---------- navegação ----------
@@ -272,41 +322,111 @@ function monthDay(y, m) {
 }
 function step(n) {
   const d = at(sel);
-  if (view === "semana") sel = addDays(sel, 7 * n);
+  if (view === "semana" || (view === "mes" && full && !desktop())) sel = addDays(sel, 7 * n);
   else if (view === "mes") sel = monthDay(d.getFullYear(), d.getMonth() + n);
   else sel = monthDay(d.getFullYear() + n, d.getMonth());
   render();
 }
-$("login").onclick = refresh;
-$("reload").onclick = refresh;
-$("prev").onclick = () => step(-1);
-$("next").onclick = () => step(1);
-$("now").onclick = () => { sel = today(); render(); };
-$("title").onclick = () => { view = "ano"; render(); };
-for (const b of $("views").children) b.onclick = () => { view = b.dataset.v; render(); };
+// Recolhe o mês para a semana do dia escolhido (ou abre o mês de novo).
+function setFull(v) {
+  if (desktop()) return;
+  full = v;
+  $("view").classList.toggle("dia", v);
+  if (!v && $("day")) $("day").scrollTop = 0;
+}
 
-// deslizar o dedo para os lados troca de mês, semana ou ano
+$("login").onclick = refresh;
+$("now").onclick = () => { view = "mes"; full = false; sel = today(); render(); };
+$("title").onclick = () => { view = "ano"; full = false; render(); };
+
+$("menu").onclick = () => { $("drawer").hidden = false; };
+$("drawer").onclick = e => {
+  const b = e.target.closest("button");
+  if (b?.dataset.v) { view = b.dataset.v; full = false; render(); }
+  if (b?.id === "reload") { refresh(); loadWeather(true); }
+  if (b?.id === "wx-on") wx?.lat ? loadWeather(true) : enableWeather();
+  if (b || e.target === $("drawer")) $("drawer").hidden = true;
+};
+
+// busca
+const norm = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+function search() {
+  const q = norm($("q").value.trim()), out = $("results");
+  out.textContent = "";
+  if (!q) return;
+  const found = data.itens.filter(x => !yes(x.apagado) && norm(x.titulo + " " + x.sub).includes(q))
+    .sort((a, b) => a.data.localeCompare(b.data) || parseHora(a.hora).start - parseHora(b.hora).start);
+  for (const x of found.slice(0, 100)) {
+    const b = el("button", "hit " + colorOf(x)); b.type = "button";
+    b.append(el("small", null, short(x.data) + " " + x.data.slice(0, 4) + (x.hora ? " · " + parseHora(x.hora).label : "")), el("b", null, x.titulo));
+    b.onclick = () => { $("find").hidden = true; view = "mes"; sel = x.data; full = !desktop(); render(); };
+    out.append(b);
+  }
+  if (!found.length) out.append(el("p", "empty", "Nada encontrado"));
+}
+$("search").onclick = () => { $("find").hidden = false; $("q").value = ""; search(); $("q").focus(); };
+$("q").oninput = search;
+$("close").onclick = () => { $("find").hidden = true; };
+
+// barra "Adic. em ..."
+$("add").onsubmit = e => {
+  e.preventDefault();
+  const titulo = $("new").value.trim();
+  if (!titulo) return $("new").focus();
+  const date = sel, item = { id: "x" + Date.now().toString(36), semana: mondayOf(date), data: date, tipo: "extra", titulo, ordem: String(Date.now()) };
+  run(async () => {
+    await api(`${SHEETS}/${sheetId}/values/itens:append?valueInputOption=RAW`, "POST", { values: [TABS.itens.map(k => item[k] ?? "")] });
+    data.itens.push(item);
+    if ($("new").value.trim() === titulo) { $("new").value = ""; $("new").blur(); }
+  });
+};
+
+// ---------- gestos ----------
+// Arrastar para cima ou para baixo no mês abre o dia inteiro; no dia aberto, arrastar para baixo (no topo) volta.
+// Para os lados: no calendário troca de mês/semana; na lista troca de dia.
 let touch = null;
-$("view").addEventListener("touchstart", e => { touch = e.target.closest("input, #tabs") || e.touches.length > 1 ? null : e.touches[0]; }, { passive: true });
+$("view").addEventListener("touchstart", e => {
+  const panel = e.target.closest("#day");
+  touch = e.touches.length > 1 || e.target.closest("#tabs") ? null
+    : { x: e.touches[0].clientX, y: e.touches[0].clientY, panel: !!panel, top: panel ? panel.scrollTop : 0 };
+}, { passive: true });
 $("view").addEventListener("touchend", e => {
   if (!touch) return;
-  const dx = e.changedTouches[0].clientX - touch.clientX, dy = e.changedTouches[0].clientY - touch.clientY;
+  const t = touch, dx = e.changedTouches[0].clientX - t.x, dy = e.changedTouches[0].clientY - t.y;
   touch = null;
-  if (Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
+  if (Math.abs(dx) > 60 && Math.abs(dx) > 1.5 * Math.abs(dy)) {
+    if (view === "mes" && t.panel) { sel = addDays(sel, dx < 0 ? 1 : -1); render(); } else step(dx < 0 ? 1 : -1);
+  } else if (view === "mes" && Math.abs(dy) > 45 && Math.abs(dy) > Math.abs(dx)) {
+    if (!full) setFull(true);
+    else if (dy > 0 && (!t.panel || t.top <= 0)) setFull(false);
+  }
 }, { passive: true });
 
 // ---------- botão voltar do celular ----------
-// Um toque na tela arma a proteção: o primeiro "voltar" volta para hoje (ou avisa) em vez de sair.
+// Um toque na tela arma a proteção: o "voltar" fecha o que está aberto, volta para hoje e só então avisa.
 let toastTimer;
-function toast(t) { $("toast").textContent = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").textContent = "", 2500); }
+function toast(t) { $("toast").textContent = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").textContent = "", 2800); }
 addEventListener("pointerdown", () => { if (!history.state?.guard) history.pushState({ guard: 1 }, ""); }, true);
+function back() {
+  if (!$("find").hidden) $("find").hidden = true;
+  else if (!$("drawer").hidden) $("drawer").hidden = true;
+  else if (full) setFull(false);
+  else if (view !== "mes" || sel !== today()) { view = "mes"; sel = today(); render(); }
+  else return false;
+  return true;
+}
 addEventListener("popstate", e => {
   if (e.state?.guard) return;
-  if (view !== "mes" || sel !== today()) { view = "mes"; sel = today(); render(); history.pushState({ guard: 1 }, ""); }
+  if (back()) history.pushState({ guard: 1 }, "");
   else toast("Toque em voltar de novo para sair");
 });
 
-addEventListener("visibilitychange", () => { if (document.visibilityState !== "visible") return; if (tokenOk()) refresh(); else render(); });
+addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  if (tokenOk()) refresh(); else render();
+  loadWeather();
+});
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 render();
 if (tokenOk() && window.CLIENT_ID) refresh();
+loadWeather();

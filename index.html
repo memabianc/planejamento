@@ -2,28 +2,48 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0f172a">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
 <title>Meu planejamento</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <header>
+ <button id="menu" type="button" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
  <h1><button id="title" type="button" title="Ver o ano"></button></h1>
- <div class="nav"><button id="prev" aria-label="Anterior">‹</button><button id="now">Hoje</button><button id="next" aria-label="Próximo">›</button><button id="reload" aria-label="Atualizar">⟳</button></div>
+ <button id="search" type="button" aria-label="Buscar"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="M16 16l5.5 5.5"/></svg></button>
+ <button id="now" type="button" aria-label="Ir para hoje"><span></span></button>
 </header>
-<div id="views"><button data-v="mes">Mês</button><button data-v="semana">Semana</button><button data-v="ano">Ano</button></div>
 <div id="msg" role="status"></div>
-<button id="login" class="big" hidden>Entrar com o Google</button>
+<button id="login" type="button" hidden>Entrar com o Google</button>
 <main id="view"></main>
-<div class="legend"><span class="est">Estudo</span><span class="tre">Treino e lazer</span><span class="ali">Alimentação</span><span class="cas">Casa e preparo</span><span class="com">Compromissos</span></div>
+<form id="add" autocomplete="off"><input id="new" maxlength="300" enterkeyhint="done" aria-label="Novo item no dia escolhido"><button aria-label="Adicionar">+</button></form>
+
+<div id="drawer" hidden>
+ <nav>
+  <button type="button" data-v="mes">Mês</button>
+  <button type="button" data-v="semana">Semana</button>
+  <button type="button" data-v="ano">Ano</button>
+  <hr>
+  <button type="button" id="reload">Atualizar</button>
+  <button type="button" id="wx-on">Mostrar o clima</button>
+  <hr>
+  <div class="legend"><span class="est">Estudo</span><span class="tre">Treino e lazer</span><span class="ali">Alimentação</span><span class="cas">Casa e preparo</span><span class="com">Compromissos e tarefas</span></div>
+  <p>Previsão do tempo: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a></p>
+ </nav>
+</div>
+<div id="find" hidden>
+ <div class="bar"><button type="button" id="close" aria-label="Fechar busca">‹</button><input id="q" type="search" placeholder="Buscar" aria-label="Buscar"></div>
+ <div id="results"></div>
+</div>
 <div id="toast" role="status"></div>
 <script src="config.js"></script>
 <script src="https://accounts.google.com/gsi/client" async></script>
-<script src="moon.js?v=2" defer></script>
-<script src="app.js?v=2" defer></script>
+<script src="moon.js?v=3" defer></script>
+<script src="app.js?v=3" defer></script>
 </body>
 </html>

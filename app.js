@@ -10,7 +10,7 @@ const TABS = {
   semanas: ["id", "periodo", "fim", "luas", "rodape"],
   dias: ["data", "semana", "nome", "tag", "lua"],
   itens: ["id", "semana", "data", "tipo", "cat", "hora", "titulo", "sub", "mesa", "alerta", "feito", "ordem", "apagado"],
-  rotina: ["id", "nome", "cat", "dias", "hora", "itens", "pausada", "ordem", "apagado", "desde", "lembrete"],
+  rotina: ["id", "nome", "cat", "dias", "hora", "itens", "pausada", "ordem", "apagado", "desde", "lembrete", "habito"],
   feitos: ["id", "data", "rotina", "marcados", "mostrar"]
 };
 const COL_FEITO = "K", COL_APAGADO = "M";
@@ -542,7 +542,11 @@ function renderRoutine(root) {
   const link = el("button", "statlink", "📊 Ver estatísticas ›"); link.type = "button";
   link.onclick = () => { view = "estat"; render(); };
   root.append(strip, link);
-  for (const r of list) root.append(routineCard(r, date));
+  const habits = list.filter(r => yes(r.habito)), rest = list.filter(r => !yes(r.habito));
+  for (const [head, group] of [["Hábitos", habits], ["Rotina", rest]]) {
+    if (group.length && habits.length) root.append(el("h4", null, head));
+    for (const r of group) root.append(routineCard(r, date));
+  }
   if (!list.length) root.append(el("p", "empty", activeRoutines().length ? "Nada na rotina deste dia" : "Sua rotina ainda está vazia. Toque em + para criar."));
   const others = activeRoutines().filter(r => !list.includes(r));
   if (!others.length) return;
@@ -561,7 +565,8 @@ function renderRoutine(root) {
 // ---------- aba Estatísticas: o que foi cumprido por semana, mês e ano ----------
 let period = store.get("period") || "mes";
 const statsOff = new Set(store.get("statsOff") || []); // listas que foram tiradas das contas
-const counted = () => activeRoutines().filter(r => !yes(r.lembrete));
+// as estatísticas são só dos hábitos; listas e remédios ficam de fora
+const counted = () => activeRoutines().filter(r => yes(r.habito));
 
 function statsData(list, now) {
   const feitos = new Map(data.feitos.map(f => [f.id, f]));
@@ -678,7 +683,7 @@ function renderStats(root) {
     pick.append(b);
   }
   root.append(seg, nav, pick);
-  if (!list.length) { root.append(el("p", "empty", all.length ? "Escolha pelo menos uma lista acima" : "Crie um hábito na Rotina para ver as estatísticas")); return; }
+  if (!list.length) { root.append(el("p", "empty", all.length ? "Escolha pelo menos um hábito acima" : "Crie um hábito na Rotina, no botão +, para ver as estatísticas")); return; }
 
   // cartão para o print
   let score = 0, due = 0, full = 0, perfect = 0;
@@ -694,7 +699,7 @@ function renderStats(root) {
       const x = s.state(row.r, d);
       if (x.k !== "full" && x.k !== "part" && x.k !== "miss") continue;
       row.due++; row.score += x.value; if (x.k === "full") row.full++;
-      if (d < now) for (const item of x.items) if (!x.marked.has(item)) missed.set(item, (missed.get(item) || 0) + 1);
+      if (d < now && x.k !== "full") for (const item of x.items.length ? x.items.filter(i => !x.marked.has(i)) : [row.r.nome]) missed.set(item, (missed.get(item) || 0) + 1);
     }
   }
   const pct = due ? Math.round(100 * score / due) : 0;
@@ -702,7 +707,7 @@ function renderStats(root) {
   const phrase = !due ? "Começando agora ✨" : pct >= 90 ? "Mandando muito bem 🏆" : pct >= 70 ? "Ótimo ritmo 🚀" : pct >= 40 ? "Seguindo firme 💪" : "Um dia de cada vez 🌱";
 
   const card = el("section", "card");
-  card.append(el("small", "when", periodName(dates)), el("h2", null, "Minha rotina"), el("p", "phrase", phrase));
+  card.append(el("small", "when", periodName(dates)), el("h2", null, "Meus hábitos"), el("p", "phrase", phrase));
   const hero = el("div", "hero"), ring = el("div", "ring"), inner = el("span", null, due ? pct + "%" : "–"), nums = el("div", "nums");
   ring.style.setProperty("--v", pct); inner.append(el("small", null, "cumprido")); ring.append(inner);
   for (const [name, value] of [["🔥 Sequência", s.run + (s.run === 1 ? " dia" : " dias")], ["🏅 Recorde", s.best + (s.best === 1 ? " dia" : " dias")], ["✅ Concluídos", String(full)], ["⭐ Dias perfeitos", String(perfect)]]) {
@@ -985,6 +990,10 @@ function whenState() {
   $("rot-week").hidden = kind !== "sem"; $("rot-month").hidden = kind !== "mes";
 }
 $("rot-when").onchange = whenState;
+// item novo com lista não é hábito, a não ser que ela ligue a chave
+let habitTouched = false;
+$("rot-habit").onchange = () => { habitTouched = true; };
+$("rot-items").oninput = () => { if (!habitTouched) $("rot-habit").checked = !$("rot-items").value.trim(); };
 function openRoutine(r, name) {
   editing = r;
   $("rot-form").reset();
@@ -998,7 +1007,8 @@ function openRoutine(r, name) {
   $("rot-time").value = r?.hora || "";
   $("rot-cats").querySelector(`[value="${r ? colorOf(r) : "com"}"]`).checked = true;
   $("rot-pause").checked = yes(r?.pausada);
-  $("rot-remind").checked = yes(r?.lembrete);
+  $("rot-habit").checked = r ? yes(r.habito) : true;
+  habitTouched = !!r;
   $("rot-del").hidden = !r; $("rot-del").textContent = "Apagar"; delete $("rot-del").dataset.sure;
   $("rot-error").textContent = "";
   whenState();
@@ -1024,7 +1034,7 @@ $("rot-form").onsubmit = e => {
     ordem: editing?.ordem || String(Date.now()), apagado: "",
     // ao tirar a pausa, as faltas voltam a contar só de hoje em diante
     desde: editing && !(yes(editing.pausada) && !$("rot-pause").checked) && editing.desde || today(),
-    lembrete: $("rot-remind").checked ? "1" : ""
+    lembrete: editing?.lembrete || "", habito: $("rot-habit").checked ? "1" : ""
   });
   $("new").value = "";
   closeRoutine();

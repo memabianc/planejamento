@@ -1,5 +1,5 @@
 // Rede primeiro; se estiver sem internet, usa a cópia guardada da tela.
-const V = "v9";
+const V = "v10";
 const SHELL = ["./", "index.html", "app.js", "moon.js", "style.css", "config.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(k => Promise.all(k.filter(n => n !== V).map(n => caches.delete(n))))); self.clients.claim(); });

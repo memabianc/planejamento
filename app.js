@@ -10,7 +10,7 @@ const TABS = {
   semanas: ["id", "periodo", "fim", "luas", "rodape"],
   dias: ["data", "semana", "nome", "tag", "lua"],
   itens: ["id", "semana", "data", "tipo", "cat", "hora", "titulo", "sub", "mesa", "alerta", "feito", "ordem", "apagado"],
-  rotina: ["id", "nome", "cat", "dias", "hora", "itens", "pausada", "ordem", "apagado"],
+  rotina: ["id", "nome", "cat", "dias", "hora", "itens", "pausada", "ordem", "apagado", "desde", "lembrete"],
   feitos: ["id", "data", "rotina", "marcados", "mostrar"]
 };
 const COL_FEITO = "K", COL_APAGADO = "M";
@@ -506,9 +506,9 @@ function routineCard(r, date) {
   const p = progress(r, date), open = opened.has(r.id), card = el("div", "rcard " + colorOf(r) + (p.all ? " done" : ""));
   const head = el("div", "rhead"), main = el("button", "rmain"), more = el("button", "rmore", "⋯"), check = el("button", "rcheck", p.all ? "✓" : "");
   main.type = more.type = check.type = "button";
-  const t = el("span", "tx"), sub = [p.items.length ? p.done + "/" + p.total : "", r.hora].filter(Boolean).join(" · ");
+  const t = el("span", "tx"), sub = [p.items.length ? p.done + "/" + p.total : "", yes(r.lembrete) ? "lembrete" : "", r.hora].filter(Boolean).join(" · ");
   t.append(el("b", null, r.nome)); if (sub) t.append(el("small", null, sub));
-  main.append(el("span", "ricon", [...r.nome][0].toUpperCase()), t);
+  main.append(el("span", "ricon", yes(r.lembrete) ? "🔔" : [...r.nome][0].toUpperCase()), t);
   const flip = () => { opened.has(r.id) ? opened.delete(r.id) : opened.add(r.id); render(); };
   const all = () => setDay(r, date, { marcados: p.all ? "" : (p.items.length ? p.items : ["✓"]).join("\n") });
   main.onclick = p.items.length ? flip : all;
@@ -539,7 +539,9 @@ function renderRoutine(root) {
     b.onclick = () => { sel = d; render(); };
     strip.append(b);
   }
-  root.append(strip);
+  const link = el("button", "statlink", "📊 Ver estatísticas ›"); link.type = "button";
+  link.onclick = () => { view = "estat"; render(); };
+  root.append(strip, link);
   for (const r of list) root.append(routineCard(r, date));
   if (!list.length) root.append(el("p", "empty", activeRoutines().length ? "Nada na rotina deste dia" : "Sua rotina ainda está vazia. Toque em + para criar."));
   const others = activeRoutines().filter(r => !list.includes(r));
@@ -555,6 +557,196 @@ function renderRoutine(root) {
     row.append(add, edit); root.append(row);
   }
 }
+
+// ---------- aba Estatísticas: o que foi cumprido por semana, mês e ano ----------
+let period = store.get("period") || "mes";
+const statsOff = new Set(store.get("statsOff") || []); // listas que foram tiradas das contas
+const counted = () => activeRoutines().filter(r => !yes(r.lembrete));
+
+function statsData(list, now) {
+  const feitos = new Map(data.feitos.map(f => [f.id, f]));
+  // um dia só conta como falta a partir de quando o item existe (desde); o que foi marcado conta sempre
+  const state = (r, date) => {
+    const f = feitos.get(r.id + "@" + date), items = itemsOf(r), marked = marksOf(f);
+    const total = items.length || 1, done = items.length ? items.filter(i => marked.has(i)).length : Math.min(marked.size, 1);
+    let k;
+    if (f?.mostrar === "0") k = "off";
+    else if (done) k = done === total ? "full" : "part";
+    else {
+      const planned = f?.mostrar === "1" || (!yes(r.pausada) && onDay(r, date) && date >= (r.desde || now));
+      k = !planned || date > now ? "off" : date === now ? "wait" : "miss";
+    }
+    return { k, items, marked, value: done / total };
+  };
+  const day = date => {
+    const t = { due: 0, score: 0, full: 0, wait: 0 };
+    for (const r of list) {
+      const s = state(r, date);
+      if (s.k === "wait") t.wait++;
+      if (s.k === "full") t.full++;
+      if (s.k === "full" || s.k === "part" || s.k === "miss") { t.due++; t.score += s.value; }
+    }
+    return t;
+  };
+  // sequência: dias seguidos com pelo menos uma coisa completa (dia sem nada previsto não quebra)
+  const ids = new Set(list.map(r => r.id));
+  let first = now;
+  for (const f of data.feitos) if (ids.has(f.rotina) && f.data < first) first = f.data;
+  for (const r of list) if (r.desde && r.desde < first) first = r.desde;
+  let run = 0, best = 0;
+  for (let d = first; d <= now; d = addDays(d, 1)) {
+    const t = day(d);
+    if (t.full) best = Math.max(best, ++run);
+    else if (d !== now && (t.due || t.wait)) run = 0;
+  }
+  return { state, day, run, best };
+}
+
+function periodDates() {
+  const d = at(sel), y = d.getFullYear(), m = d.getMonth();
+  const from = period === "sem" ? addDays(sel, -d.getDay()) : iso(new Date(y, period === "mes" ? m : 0, 1, 12));
+  const to = period === "sem" ? addDays(from, 6) : iso(new Date(y, period === "mes" ? m + 1 : 12, 0, 12));
+  const out = [];
+  for (let x = from; x <= to; x = addDays(x, 1)) out.push(x);
+  return out;
+}
+function periodName(dates) {
+  const a = dates[0], z = dates[dates.length - 1];
+  if (period === "ano") return a.slice(0, 4);
+  if (period === "mes") return cap(MONTHS[+a.slice(5, 7) - 1]) + " " + a.slice(0, 4);
+  return +a.slice(8) + " " + SHORT[+a.slice(5, 7) - 1] + " a " + +z.slice(8) + " " + SHORT[+z.slice(5, 7) - 1] + " " + z.slice(0, 4);
+}
+const level = t => !t.due ? (t.wait ? "wait" : "none") : !t.score ? "l0" : t.score >= t.due ? "l3" : t.score / t.due >= .5 ? "l2" : "l1";
+
+function weekGrid(list, dates, s) {
+  const g = el("div", "wgrid");
+  g.append(el("span"));
+  for (const d of dates) { const h = el("span", "h", DAY_LETTERS[at(d).getDay()][0].toUpperCase()); h.append(el("br"), String(at(d).getDate())); g.append(h); }
+  const names = { full: "feito", part: "em parte", miss: "não feito", wait: "a fazer", off: "sem nada" };
+  for (const r of list) {
+    g.append(el("span", "n", r.nome));
+    for (const d of dates) {
+      const x = s.state(r, d), dot = el("span", "dot " + x.k, x.k === "full" ? "✓" : "");
+      if (x.k === "part") dot.style.setProperty("--v", Math.round(100 * x.value));
+      dot.setAttribute("aria-label", r.nome + " " + short(d) + ": " + names[x.k]);
+      g.append(dot);
+    }
+  }
+  return g;
+}
+function monthHeat(dates, s) {
+  const g = el("div", "mgrid");
+  for (const l of "DSTQQSS") g.append(el("small", null, l));
+  for (let i = 0; i < at(dates[0]).getDay(); i++) g.append(el("span"));
+  for (const d of dates) g.append(el("i", level(s.day(d)), String(at(d).getDate())));
+  return g;
+}
+function yearHeat(dates, s) {
+  const g = el("div", "ygrid");
+  for (let m = 0; m < 12; m++) {
+    const box = el("div"), grid = el("div", "sq");
+    const mine = dates.filter(d => +d.slice(5, 7) === m + 1);
+    box.append(el("h5", null, SHORT[m]), grid);
+    for (let i = 0; i < at(mine[0]).getDay(); i++) grid.append(el("span"));
+    for (const d of mine) grid.append(el("i", level(s.day(d))));
+    g.append(box);
+  }
+  return g;
+}
+
+function renderStats(root) {
+  const now = today(), all = counted(), list = all.filter(r => !statsOff.has(r.id)), dates = periodDates(), s = statsData(list, now);
+  $("title").textContent = "Estatísticas";
+
+  const seg = el("div", "seg");
+  for (const [k, text] of [["sem", "Semana"], ["mes", "Mês"], ["ano", "Ano"]]) {
+    const b = el("button", null, text); b.type = "button"; b.setAttribute("aria-pressed", period === k);
+    b.onclick = () => { period = k; store.set("period", k); render(); };
+    seg.append(b);
+  }
+  const nav = el("div", "pnav");
+  for (const [n, text, name] of [[-1, "‹", "Período anterior"], [1, "›", "Próximo período"]]) {
+    const b = el("button", null, text); b.type = "button"; b.setAttribute("aria-label", name);
+    b.onclick = () => { sel = nextSel(n); render(); };
+    nav.append(b);
+  }
+  nav.firstChild.after(el("b", null, periodName(dates)));
+  const pick = el("div", "pick");
+  for (const r of all) {
+    const b = el("button", colorOf(r), r.nome); b.type = "button"; b.setAttribute("aria-pressed", !statsOff.has(r.id));
+    b.onclick = () => { statsOff.delete(r.id) || statsOff.add(r.id); store.set("statsOff", [...statsOff]); render(); };
+    pick.append(b);
+  }
+  root.append(seg, nav, pick);
+  if (!list.length) { root.append(el("p", "empty", all.length ? "Escolha pelo menos uma lista acima" : "Crie um hábito na Rotina para ver as estatísticas")); return; }
+
+  // cartão para o print
+  let score = 0, due = 0, full = 0, perfect = 0;
+  const week = Array.from({ length: 7 }, () => ({ score: 0, due: 0 })), missed = new Map();
+  const rows = list.map(r => ({ r, full: 0, due: 0, score: 0 }));
+  for (const d of dates) {
+    if (d > now) break;
+    const t = s.day(d);
+    score += t.score; due += t.due; full += t.full;
+    if (t.due && !t.wait && t.full === t.due) perfect++;
+    const w = week[at(d).getDay()]; w.score += t.score; w.due += t.due;
+    for (const row of rows) {
+      const x = s.state(row.r, d);
+      if (x.k !== "full" && x.k !== "part" && x.k !== "miss") continue;
+      row.due++; row.score += x.value; if (x.k === "full") row.full++;
+      if (d < now) for (const item of x.items) if (!x.marked.has(item)) missed.set(item, (missed.get(item) || 0) + 1);
+    }
+  }
+  const pct = due ? Math.round(100 * score / due) : 0;
+  const shown = rows.filter(x => dates.some(d => s.state(x.r, d).k !== "off")); // só entra no cartão o que teve algo no período
+  const phrase = !due ? "Começando agora ✨" : pct >= 90 ? "Mandando muito bem 🏆" : pct >= 70 ? "Ótimo ritmo 🚀" : pct >= 40 ? "Seguindo firme 💪" : "Um dia de cada vez 🌱";
+
+  const card = el("section", "card");
+  card.append(el("small", "when", periodName(dates)), el("h2", null, "Minha rotina"), el("p", "phrase", phrase));
+  const hero = el("div", "hero"), ring = el("div", "ring"), inner = el("span", null, due ? pct + "%" : "–"), nums = el("div", "nums");
+  ring.style.setProperty("--v", pct); inner.append(el("small", null, "cumprido")); ring.append(inner);
+  for (const [name, value] of [["🔥 Sequência", s.run + (s.run === 1 ? " dia" : " dias")], ["🏅 Recorde", s.best + (s.best === 1 ? " dia" : " dias")], ["✅ Concluídos", String(full)], ["⭐ Dias perfeitos", String(perfect)]]) {
+    const line = el("div", null, name); line.append(el("b", null, value)); nums.append(line);
+  }
+  hero.append(ring, nums);
+  card.append(hero, period === "sem" ? weekGrid(shown.map(x => x.r), dates, s) : period === "mes" ? monthHeat(dates, s) : yearHeat(dates, s));
+  if (period !== "sem") {
+    const box = el("div", "rrows");
+    for (const x of shown) {
+      const row = el("div", "rrow " + colorOf(x.r)), track = el("div", "track"), bar = el("i");
+      bar.style.width = (x.due ? Math.round(100 * x.score / x.due) : 0) + "%"; track.append(bar);
+      row.append(el("span", null, x.r.nome), el("b", null, x.due ? x.full + " de " + x.due + (x.due === 1 ? " dia" : " dias") : "a fazer"), track);
+      box.append(row);
+    }
+    card.append(box);
+  }
+  root.append(card);
+
+  // só para você: fica fora do print
+  const notes = [];
+  const best = week.map((w, i) => ({ i, v: w.due ? w.score / w.due : -1 })).filter(w => w.v >= 0);
+  if (best.length > 1 && best.some(w => w.v > 0)) {
+    const top = best.reduce((a, b) => b.v > a.v ? b : a);
+    notes.push(["Seu melhor dia", WEEKDAYS[top.i].toLowerCase() + " (" + Math.round(100 * top.v) + "%)"]);
+  }
+  const worst = [...missed].sort((a, b) => b[1] - a[1]).slice(0, 3);
+  if (worst.length) notes.push(["O que mais fica para trás", worst.map(([name, n]) => name + " (" + n + "x)").join(", ")]);
+  for (const [head, text] of notes) { const box = el("div", "insight"); box.append(el("small", null, head), el("div", null, text)); root.append(box); }
+}
+
+// modo print: só o cartão na tela
+function openShot() {
+  const card = $("view").querySelector(".card");
+  if (!card) return;
+  const box = $("shot-view");
+  box.textContent = ""; box.append(card.cloneNode(true)); box.hidden = false;
+  const fit = Math.min(1, (box.clientHeight - 24) / box.firstChild.offsetHeight);
+  box.firstChild.style.transform = fit < 1 ? `scale(${fit})` : "";
+  toast("Tire o print. Toque na tela para fechar.");
+}
+$("shot").onclick = openShot;
+const closeShot = () => { $("shot-view").hidden = true; $("shot-view").textContent = ""; $("toast").textContent = ""; };
+$("shot-view").onclick = closeShot;
 
 // ---------- aba Agenda: lista corrida ----------
 let span = null, jump = false; // span: trecho de dias montado na lista
@@ -669,11 +861,12 @@ function render() {
   }
   root.textContent = ""; root.style.transform = ""; root.dataset.view = view; document.body.dataset.view = view;
   root.className = view + (full && view === "mes" ? " dia" : "");
-  ({ mes: renderMonth, semana: renderWeek, agenda: renderAgenda, rotina: renderRoutine, ano: renderYear })[view](root);
+  ({ mes: renderMonth, semana: renderWeek, agenda: renderAgenda, rotina: renderRoutine, estat: renderStats, ano: renderYear })[view](root);
   if (keep && $("day")?.dataset.date === keep.date) $("day").scrollTop = keep.top;
   if (view === "agenda") placeAgenda(keepList); else root.scrollTop = was === view ? rootTop : 0;
   $("now").firstElementChild.textContent = String(at(today()).getDate());
-  $("add").hidden = view === "ano";
+  $("add").hidden = view === "ano" || view === "estat";
+  $("shot").hidden = view !== "estat";
   $("tocal").hidden = view === "mes";
   $("add").classList.toggle("side", view !== "mes");
   $("new").placeholder = view === "rotina" ? "Novo hábito" : view === "mes" ? "Adic. em " + short(sel) + "." : "Novo evento";
@@ -690,7 +883,8 @@ function monthDay(y, m) {
 }
 function nextSel(n) {
   const d = at(sel);
-  if (view === "rotina") return addDays(sel, n);
+  if (view === "rotina" || (view === "estat" && period === "sem")) return addDays(sel, view === "rotina" ? n : 7 * n);
+  if (view === "estat" && period === "mes") return monthDay(d.getFullYear(), d.getMonth() + n);
   if (view === "semana" || (view === "mes" && full && !desktop())) return addDays(sel, 7 * n);
   if (view === "mes") return monthDay(d.getFullYear(), d.getMonth() + n);
   return monthDay(d.getFullYear() + n, d.getMonth());
@@ -709,8 +903,8 @@ $("login").onclick = () => {
   if (!tokenOk() || token.cal) return refresh();
   refresh(login()).then(() => { if (tokenOk() && !token.cal) $("msg").textContent = "Para ver sua agenda, marque a caixa do Google Agenda na tela do Google."; });
 };
-$("now").onclick = () => { if (view !== "agenda" && view !== "rotina") view = "mes"; full = false; sel = today(); jump = true; render(); };
-$("title").onclick = () => { view = "ano"; full = false; render(); };
+$("now").onclick = () => { if (!["agenda", "rotina", "estat"].includes(view)) view = "mes"; full = false; sel = today(); jump = true; render(); };
+$("title").onclick = () => { if (view === "estat") return; view = "ano"; full = false; render(); };
 
 $("tocal").onclick = () => { view = "mes"; full = false; render(); };
 $("menu").onclick = () => { $("drawer").hidden = false; };
@@ -804,6 +998,7 @@ function openRoutine(r, name) {
   $("rot-time").value = r?.hora || "";
   $("rot-cats").querySelector(`[value="${r ? colorOf(r) : "com"}"]`).checked = true;
   $("rot-pause").checked = yes(r?.pausada);
+  $("rot-remind").checked = yes(r?.lembrete);
   $("rot-del").hidden = !r; $("rot-del").textContent = "Apagar"; delete $("rot-del").dataset.sure;
   $("rot-error").textContent = "";
   whenState();
@@ -826,7 +1021,10 @@ $("rot-form").onsubmit = e => {
     cat: $("rot-cats").querySelector(":checked").value,
     dias: kind === "sem" ? "sem:" + week.join(",") : kind === "mes" ? "mes:" + month.join(",") : kind,
     hora: $("rot-time").value.trim(), itens: items.join("\n"), pausada: $("rot-pause").checked ? "1" : "",
-    ordem: editing?.ordem || String(Date.now()), apagado: ""
+    ordem: editing?.ordem || String(Date.now()), apagado: "",
+    // ao tirar a pausa, as faltas voltam a contar só de hoje em diante
+    desde: editing && !(yes(editing.pausada) && !$("rot-pause").checked) && editing.desde || today(),
+    lembrete: $("rot-remind").checked ? "1" : ""
   });
   $("new").value = "";
   closeRoutine();
@@ -964,7 +1162,7 @@ function release(s, n) {
 $("view").addEventListener("touchstart", e => {
   if (touch?.slider) release(touch.slider, 0); // entrou um segundo dedo: desfaz o arrasto
   const panel = e.target.closest("#day");
-  touch = view === "agenda" || e.touches.length > 1 || e.target.closest("#tabs") ? null
+  touch = view === "agenda" || e.target.closest(".pick, .seg, .pnav") || e.touches.length > 1 || e.target.closest("#tabs") ? null
     : { x: e.touches[0].clientX, y: e.touches[0].clientY, panel: !!panel, top: panel ? panel.scrollTop : 0, axis: "", dx: 0, v: 0, t: e.timeStamp };
 }, { passive: true });
 $("view").addEventListener("touchmove", e => {
@@ -1009,7 +1207,8 @@ let toastTimer;
 function toast(t) { $("toast").textContent = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").textContent = "", 2800); }
 addEventListener("pointerdown", () => { if (!history.state?.guard) history.pushState({ guard: 1 }, ""); }, true);
 function back() {
-  if (!$("rot").hidden) closeRoutine();
+  if (!$("shot-view").hidden) closeShot();
+  else if (!$("rot").hidden) closeRoutine();
   else if (!$("new-ev").hidden) closeForm();
   else if (!$("find").hidden) $("find").hidden = true;
   else if (!$("drawer").hidden) $("drawer").hidden = true;

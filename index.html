@@ -9,7 +9,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
 <header>
@@ -25,6 +25,7 @@
 <button id="login" type="button" hidden>Entrar com o Google</button>
 <main id="view"></main>
 <button type="button" id="tocal" hidden><span aria-hidden="true">‹</span> Calendário</button>
+<button type="button" id="shot" hidden>📸 Modo print</button>
 <form id="add" autocomplete="off"><input id="new" maxlength="300" enterkeyhint="done" aria-label="Novo item no dia escolhido"><button aria-label="Adicionar">+</button></form>
 
 <div id="drawer" hidden>
@@ -32,6 +33,7 @@
   <button type="button" data-v="mes">Mês</button>
   <button type="button" data-v="agenda">Agenda</button>
   <button type="button" data-v="rotina">Rotina</button>
+  <button type="button" data-v="estat">Estatísticas</button>
   <button type="button" data-v="semana">Semana</button>
   <button type="button" data-v="ano">Ano</button>
   <hr>
@@ -79,14 +81,16 @@
   <input id="rot-time" class="field" maxlength="30" placeholder="Horário (opcional)" aria-label="Horário">
   <fieldset class="box"><legend>Cor</legend><div class="chips" id="rot-cats"></div></fieldset>
   <label class="box line">Pausada (não aparece sozinha) <input type="checkbox" id="rot-pause" role="switch"></label>
+  <label class="box line">Só lembrete (fora das estatísticas) <input type="checkbox" id="rot-remind" role="switch"></label>
   <p id="rot-error" class="err" role="alert"></p>
   <button type="button" id="rot-del" class="pill" hidden>Apagar</button>
  </form>
 </div>
+<div id="shot-view" hidden></div>
 <div id="toast" role="status"></div>
 <script src="config.js"></script>
 <script src="https://accounts.google.com/gsi/client" async></script>
-<script src="moon.js?v=8" defer></script>
-<script src="app.js?v=8" defer></script>
+<script src="moon.js?v=9" defer></script>
+<script src="app.js?v=9" defer></script>
 </body>
 </html>

@@ -1,8 +1,10 @@
 "use strict";
 // Marcas e itens novos ficam numa planilha do Google Drive da própria usuária; os eventos vêm do Google Agenda dela.
-// Permissões pedidas: drive.file (só os arquivos que este app criar) e calendar.readonly (a agenda, só para ler).
+// Permissões pedidas: drive.file (só os arquivos que este app criar) e calendar.readonly (ler a agenda).
+// calendar.events (criar e apagar eventos) só é pedida quando a primeira coisa é salva na Agenda.
 const SCOPE = "https://www.googleapis.com/auth/drive.file";
 const CAL_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
+const CAL_WRITE = "https://www.googleapis.com/auth/calendar.events";
 const FILE = "Planejamento (app)";
 const TABS = {
   semanas: ["id", "periodo", "fim", "luas", "rodape"],
@@ -24,22 +26,25 @@ const store = {
 let data = store.get("data") || { semanas: [], dias: [], itens: [] };
 let token = store.get("token");
 let sheetId = store.get("sheetId");
-let client = null, waiting = null;
+const clients = {};
+let waiting = null;
 let view = "mes", sel = iso(new Date()), full = false; // full: mês recolhido, dia inteiro na tela
 let wx = store.get("wx"); // clima: {lat, lon, at, days}
 
 // ---------- login ----------
 const tokenOk = () => token && token.exp > Date.now() + 60000;
-function login() {
+function login(write) {
   // precisa ser chamado direto de um toque, senão o navegador bloqueia a janela
   return new Promise((resolve, reject) => {
     if (!window.google?.accounts) return reject(new Error("Sem internet ou o Google ainda está carregando. Tente de novo."));
     waiting = { resolve, reject };
-    client = client || google.accounts.oauth2.initTokenClient({
-      client_id: window.CLIENT_ID, scope: SCOPE + " " + CAL_SCOPE,
+    const scope = [SCOPE, CAL_SCOPE, ...(write ? [CAL_WRITE] : [])].join(" ");
+    const client = clients[scope] ||= google.accounts.oauth2.initTokenClient({
+      client_id: window.CLIENT_ID, scope,
       callback: r => {
-        if (r.error || !google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE)) return waiting.reject(new Error("O Google não liberou o acesso ao arquivo. Tente entrar de novo e marque a permissão."));
-        token = { value: r.access_token, exp: Date.now() + r.expires_in * 1000, cal: google.accounts.oauth2.hasGrantedAllScopes(r, CAL_SCOPE) };
+        const has = s => google.accounts.oauth2.hasGrantedAllScopes(r, s);
+        if (r.error || !has(SCOPE)) return waiting.reject(new Error("O Google não liberou o acesso ao arquivo. Tente entrar de novo e marque a permissão."));
+        token = { value: r.access_token, exp: Date.now() + r.expires_in * 1000, cal: has(CAL_SCOPE), write: has(CAL_WRITE) };
         store.set("token", token);
         waiting.resolve();
       },
@@ -48,13 +53,14 @@ function login() {
     client.requestAccessToken({ prompt: "" });
   });
 }
+const canWrite = () => tokenOk() && !!token.write;
 const ensure = () => tokenOk() ? Promise.resolve() : login();
 
 async function api(url, method = "GET", body) {
   const r = await fetch(url, { method, headers: { Authorization: "Bearer " + token.value, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
   if (r.status === 401) { token = null; store.set("token", null); throw new Error("Sua entrada venceu. Toque em Entrar de novo."); }
   if (!r.ok) { const e = new Error("O Google recusou o pedido (erro " + r.status + ")."); e.status = r.status; e.body = await r.text().catch(() => ""); throw e; }
-  return r.json();
+  return r.status === 204 ? null : r.json();
 }
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
 
@@ -141,19 +147,21 @@ function parseHora(h) {
   if (!m) return { label: h ? cap(String(h).toLowerCase()) : "", range: "", start: h === "MANHÃ" ? 360 : 1290, mins: 0 };
   const t = (a, b) => pad(a) + ":" + (b || "00");
   const start = +m[1] * 60 + +(m[2] || 0);
-  return { label: t(m[1], m[2]), range: m[3] ? t(m[1], m[2]) + " - " + t(m[3], m[4]) : "", start, mins: m[3] ? +m[3] * 60 + +(m[4] || 0) - start : 0 };
+  return { label: t(m[1], m[2]), range: m[3] ? t(m[1], m[2]) + " - " + t(m[3], m[4]) : "", start, mins: m[3] ? (+m[3] * 60 + +(m[4] || 0) - start + 1440) % 1440 : 0 };
 }
 const fmt = n => Math.floor(n / 60) + "h" + (n % 60 ? pad(n % 60) : "");
 const deskMins = list => list.filter(c => c.tipo === "g" ? c.mesa === true : c.tipo === "card" && c.cat === "est" && c.mesa !== "0").reduce((t, c) => t + parseHora(c.hora).mins, 0);
 const infoOf = date => data.dias.find(d => d.data === date) || {};
-const colorOf = x => x.tipo === "g" ? x.cat : x.tipo !== "card" || x.cat === "com" || !CATS.includes(x.cat) ? "com" : x.cat;
+const colorOf = x => CATS.includes(x.cat) ? x.cat : "com";
 function paint(node, x) {
   if (!x?.color) return;
   node.style.setProperty("--bar", x.color);
   node.style.setProperty("--tint", `color-mix(in srgb, ${x.color} 22%, #000)`);
 }
 const norm = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
-const startOf = x => (x.tipo === "card" || x.tipo === "g") && !(x.tipo === "g" && !x.hora) ? parseHora(x.hora).start : -1;
+// quem tem horário vira linha na lista; o resto é cartão de "todo o dia"
+const timed = x => x.tipo === "card" || (!!x.hora && x.tipo !== "check");
+const startOf = x => timed(x) ? parseHora(x.hora).start : -1;
 
 // Junta a planilha com o Google Agenda, sem repetir o que está nos dois.
 // Ordem da tela e das barrinhas: dia inteiro primeiro, depois por horário.
@@ -192,6 +200,7 @@ const CAL = "https://www.googleapis.com/calendar/v3";
 const CAL_CATS = [[/estud/i, "est"], [/treino|lazer/i, "tre"], [/aliment/i, "ali"], [/planejamento|casa/i, "cas"]];
 const EVENT_COLORS = ["", "#7986cb", "#33b679", "#8e24aa", "#e67c73", "#f6bf26", "#f4511e", "#039be5", "#616161", "#3f51b5", "#0b8043", "#d50000"];
 let gcal = store.get("gcal") || {}; // {ano: [eventos]}, guardado no aparelho
+let cals = store.get("cals") || []; // as agendas, para saber onde salvar cada categoria
 const calAsked = new Set(); // anos já pedidos nesta abertura
 let calQueue = Promise.resolve(), calErr = "";
 
@@ -208,7 +217,10 @@ function fromEvent(e, c) {
   const first = iso(from);
   let last = iso(new Date(to - (allDay ? 864e5 : 1)));
   if (last < first) last = first;
-  const note = String(e.description || "").replace(/<br\s*\/?>|<\/p>/gi, "\n").replace(/<[^>]*>/g, "").trim().split("\n")[0].slice(0, 90);
+  let note = String(e.description || "");
+  if (!e.extendedProperties?.private?.meuPlanejamento && /<[a-z\/][^>]*>|&#?\w+;/i.test(note)) // o Google guarda em HTML; o que foi escrito aqui fica como está
+    note = new DOMParser().parseFromString(note.replace(/<br\s*\/?>|<\/(p|li|div)>/gi, "\n"), "text/html").body.textContent;
+  note = note.trim().slice(0, 600);
   const out = [];
   for (let d = first, i = 0; d <= last && i < 62; d = addDays(d, 1), i++) {
     let hora = "";
@@ -220,7 +232,8 @@ function fromEvent(e, c) {
     out.push({
       id: "g:" + e.id + (first === last ? "" : "@" + d), data: d, tipo: "g", cat: cat || "com", color, hora, holiday,
       titulo: title.replace(/^[☐☑✅]\s*/, ""), task: /^[☐☑✅]/.test(title), done: /^[☑✅]/.test(title),
-      sub: [note, e.location].filter(Boolean).join(" · "),
+      sub: note, place: e.location || "",
+      mine: e.extendedProperties?.private?.meuPlanejamento === "1", cal: c.id, eid: e.id,
       mesa: cat === "est" && !!hora && /revis/i.test(title) && !/legale|orat/i.test(title)
     });
   }
@@ -228,9 +241,10 @@ function fromEvent(e, c) {
 }
 
 async function fetchYear(year) {
-  const list = (await api(`${CAL}/users/me/calendarList?maxResults=250&fields=items(id,summary,summaryOverride,backgroundColor,primary)`)).items || [];
+  const list = (await api(`${CAL}/users/me/calendarList?maxResults=250&fields=items(id,summary,summaryOverride,backgroundColor,primary,accessRole)`)).items || [];
+  cals = list; store.set("cals", cals);
   const range = `timeMin=${new Date(year - 1, 11, 24).toISOString()}&timeMax=${new Date(year + 1, 0, 8).toISOString()}`;
-  const fields = "nextPageToken,items(id,status,summary,description,location,start,end,colorId,eventType,attendees(self,responseStatus))";
+  const fields = "nextPageToken,items(id,status,summary,description,location,start,end,colorId,eventType,attendees(self,responseStatus),extendedProperties)";
   const all = await Promise.all(list.map(async c => {
     const out = [];
     let page = "";
@@ -299,21 +313,33 @@ function enableWeather() {
 }
 
 // ---------- tela ----------
-function removeExtra(item) {
-  run(async () => { await setCell(item.id, COL_APAGADO, "1"); const n = data.itens.find(x => x.id === item.id); if (n) n.apagado = "1"; });
+function removeItem(item) {
+  if (item.tipo !== "g") return run(async () => { await setCell(item.id, COL_APAGADO, "1"); const n = data.itens.find(x => x.id === item.id); if (n) n.apagado = "1"; });
+  run(async () => {
+    if (!token.write) throw new Error("Falta a permissão para apagar eventos da Agenda.");
+    try { await api(`${CAL}/calendars/${encodeURIComponent(item.cal)}/events/${encodeURIComponent(item.eid)}`, "DELETE"); }
+    catch (e) { if (e.status !== 404 && e.status !== 410) throw e; }
+    await calQueue;
+    for (const y in gcal) gcal[y] = gcal[y].filter(g => g.eid !== item.eid || g.cal !== item.cal);
+    store.set("gcal", gcal);
+  }, canWrite() ? Promise.resolve() : login(true));
+}
+// só o que foi criado no app ganha o ✕; o segundo toque confirma
+const removable = c => c.tipo === "extra" || c.tipo === "evento" || (c.tipo === "g" && c.mine);
+function delButton(c) {
+  const del = el("button", "del", "✕"); del.type = "button"; del.setAttribute("aria-label", "Apagar " + c.titulo);
+  del.onclick = () => { if (!del.dataset.sure) { del.dataset.sure = 1; del.textContent = "Apagar?"; return; } removeItem(c); };
+  return del;
 }
 
 function taskCard(c) {
-  const box = c.tipo !== "g" || c.task, on = box && yes(c.feito), row = el("div", "task " + colorOf(c) + (on ? " done" : ""));
+  const box = c.tipo === "g" ? c.task : c.tipo !== "evento", on = box && yes(c.feito), row = el("div", "task " + colorOf(c) + (on ? " done" : ""));
   const b = el(box ? "button" : "div", "tbtn");
   if (box) { b.type = "button"; b.setAttribute("aria-pressed", on); b.onclick = () => toggle(c); }
-  const t = el("span", "tx"); t.append(el("b", null, (box ? (on ? "☑ " : "☐ ") : "") + c.titulo), el("small", null, "Todo o dia"));
+  const t = el("span", "tx"); t.append(el("b", null, (box ? (on ? "☑ " : "☐ ") : "") + c.titulo), el("small", null, ["Todo o dia", c.place].filter(Boolean).join(" · ")));
+  if (c.sub) t.append(el("small", "obs", c.sub));
   b.append(svg(ICON_CAL, "cal-ic"), t); row.append(b); paint(row, c);
-  if (c.tipo === "extra") {
-    const del = el("button", "del", "✕"); del.type = "button"; del.setAttribute("aria-label", "Apagar item");
-    del.onclick = () => { if (!del.dataset.sure) { del.dataset.sure = 1; del.textContent = "Apagar?"; return; } removeExtra(c); };
-    row.append(del);
-  }
+  if (removable(c)) row.append(delButton(c));
   return row;
 }
 
@@ -321,14 +347,17 @@ function eventRow(c) {
   const on = yes(c.feito), h = parseHora(c.hora);
   const b = el("button", "ev " + colorOf(c) + (on ? " done" : "")); b.type = "button"; b.setAttribute("aria-pressed", on);
   const t = el("span", "tx"); t.append(el("b", null, (on ? "✓ " : "") + c.titulo));
-  const sub = [h.range, c.sub].filter(Boolean).join(" · "); if (sub) t.append(el("small", null, sub));
+  const line = [h.range, c.place].filter(Boolean).join(" · "); if (line) t.append(el("small", null, line));
+  if (c.sub) t.append(el("small", "obs", c.sub));
   b.append(el("time", null, h.label), el("i"), t); b.onclick = () => toggle(c); paint(b, c);
-  return b;
+  if (!removable(c)) return b;
+  const row = el("div", "evrow"); row.append(b, delButton(c));
+  return row;
 }
 
 function eventsOf(list) {
   const box = el("div");
-  for (const c of list) box.append(c.tipo === "card" || (c.tipo === "g" && c.hora) ? eventRow(c) : taskCard(c));
+  for (const c of list) box.append(timed(c) ? eventRow(c) : taskCard(c));
   if (!list.length) box.append(el("p", "empty", "Sem eventos"));
   return box;
 }
@@ -574,18 +603,116 @@ $("search").onclick = () => { $("find").hidden = false; $("q").value = ""; searc
 $("q").oninput = search;
 $("close").onclick = () => { $("find").hidden = true; };
 
-// barra "Adic. em ..."
-$("add").onsubmit = e => {
-  e.preventDefault();
-  const titulo = $("new").value.trim();
-  if (!titulo) return $("new").focus();
-  const date = sel, item = { id: "x" + Date.now().toString(36), semana: mondayOf(date), data: date, tipo: "extra", titulo, ordem: String(Date.now()) };
-  run(async () => {
-    await append(item);
-    data.itens.push(item);
-    if ($("new").value.trim() === titulo) { $("new").value = ""; $("new").blur(); }
-  });
+// ---------- ficha de novo evento ----------
+const CAT_NAMES = { est: "Estudo", tre: "Treino e lazer", ali: "Alimentação", cas: "Casa e preparo", com: "Compromissos" };
+for (const [k, name] of Object.entries(CAT_NAMES)) {
+  const label = el("label", "chip " + k), input = el("input");
+  input.type = "radio"; input.name = "cat"; input.value = k;
+  label.append(input, el("span", null, name)); $("ev-cats").append(label);
+}
+const clock = n => pad(Math.floor(n / 60) % 24) + ":" + pad(n % 60);
+const minutes = t => +t.slice(0, 2) * 60 + +t.slice(3, 5);
+let duration = 60, saving = false;
+function formState() {
+  const allDay = $("ev-allday").checked;
+  $("ev-times").hidden = allDay;
+  $("ev-taskline").hidden = !allDay;
+  $("ev-next").hidden = !($("ev-start").value && $("ev-end").value && $("ev-end").value < $("ev-start").value);
+}
+function openForm(title) {
+  const now = new Date(), start = sel === today() ? Math.min(now.getHours() + 1, 22) * 60 : 9 * 60;
+  $("ev-form").reset();
+  $("ev-title").value = title; $("ev-date").value = sel;
+  $("ev-start").value = clock(start); $("ev-end").value = clock(start + 60); duration = 60;
+  $("ev-cats").querySelector('[value="com"]').checked = true;
+  $("ev-error").textContent = ""; $("ev-local").hidden = true;
+  formState();
+  $("new-ev").hidden = false; $("new-ev").scrollTop = 0;
+  $("new").blur();
+  if (!title) $("ev-title").focus();
+}
+const closeForm = () => { $("new-ev").hidden = true; $("ev-title").blur(); };
+$("add").onsubmit = e => { e.preventDefault(); openForm($("new").value.trim()); };
+$("ev-cancel").onclick = closeForm;
+$("ev-allday").onchange = formState;
+$("ev-start").oninput = () => { if ($("ev-start").value) $("ev-end").value = clock((minutes($("ev-start").value) + duration) % 1440); formState(); };
+$("ev-end").oninput = () => {
+  if ($("ev-start").value && $("ev-end").value) duration = (minutes($("ev-end").value) - minutes($("ev-start").value) + 1440) % 1440;
+  formState();
 };
+
+function readForm() {
+  const ev = {
+    title: $("ev-title").value.trim(), date: $("ev-date").value, allDay: $("ev-allday").checked,
+    start: $("ev-start").value, end: $("ev-end").value, notes: $("ev-notes").value.trim(),
+    cat: $("ev-cats").querySelector(":checked").value
+  };
+  ev.task = ev.allDay && $("ev-task").checked;
+  const missing = !ev.title ? "Escreva um título." : !ev.date ? "Escolha a data."
+    : !ev.allDay && (!ev.start || !ev.end) ? "Escolha o começo e o fim, ou marque dia inteiro."
+    : !ev.allDay && ev.start === ev.end ? "O fim precisa ser diferente do começo." : "";
+  $("ev-error").textContent = missing;
+  return missing ? null : ev;
+}
+// a agenda de cada categoria; sem uma com esse nome, vai para a principal
+function calendarFor(cat) {
+  const re = CAL_CATS.find(c => c[1] === cat)?.[0], own = x => x.accessRole === "owner" || x.accessRole === "writer";
+  return (re && cals.find(x => !x.primary && own(x) && re.test(x.summaryOverride || x.summary || ""))) || cals.find(x => x.primary);
+}
+async function addToAgenda(ev, cal) {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const when = (date, time) => ({ dateTime: date + "T" + time + ":00", timeZone: zone });
+  const body = { summary: (ev.task ? "☐ " : "") + ev.title, extendedProperties: { private: { meuPlanejamento: "1" } } };
+  if (ev.notes) body.description = ev.notes;
+  if (ev.allDay) Object.assign(body, { start: { date: ev.date }, end: { date: addDays(ev.date, 1) }, transparency: "transparent" });
+  else Object.assign(body, { start: when(ev.date, ev.start), end: when(ev.end < ev.start ? addDays(ev.date, 1) : ev.date, ev.end) });
+  const made = await api(`${CAL}/calendars/${encodeURIComponent(cal.id)}/events`, "POST", body);
+  await calQueue; // uma busca em andamento não pode apagar o que acabou de ser criado
+  const items = fromEvent(made, cal);
+  for (const y of new Set(items.map(i => i.data.slice(0, 4)))) {
+    if (gcal[y]) gcal[y].push(...items.filter(i => i.data.startsWith(y)));
+    else loadCalendar([+y]);
+  }
+  store.set("gcal", gcal);
+}
+async function addToSheet(ev) {
+  const short = t => +t.slice(0, 2) + "h" + (t.slice(3) === "00" ? "" : t.slice(3));
+  const item = {
+    id: "x" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), semana: mondayOf(ev.date), data: ev.date, tipo: ev.allDay && !ev.task ? "evento" : "extra",
+    cat: ev.cat, hora: ev.allDay ? "" : short(ev.start) + " às " + short(ev.end), titulo: ev.title, sub: ev.notes, ordem: String(Date.now())
+  };
+  await append(item);
+  data.itens.push(item);
+}
+function saveEvent(appOnly) {
+  const ev = readForm();
+  if (!ev || saving) return;
+  const cal = !appOnly && calendarFor(ev.cat);
+  const auth = cal && !canWrite() ? login(true) : ensure(); // dentro do toque
+  auth.catch(() => {});
+  saving = true; $("ev-save").disabled = $("ev-local").disabled = true;
+  queue = queue.then(async () => {
+    try {
+      await auth;
+      if (!sheetId) await load();
+      if (cal && token.write) await addToAgenda(ev, cal);
+      else {
+        await addToSheet(ev);
+        if (cal) toast("Salvei só no app: falta a permissão para criar eventos na Agenda.");
+      }
+      store.set("data", data);
+      closeForm(); $("new").value = "";
+      sel = ev.date; jump = true; if (view === "ano") view = "mes";
+    } catch (e) {
+      $("ev-error").textContent = e.message || "Não consegui salvar.";
+      $("ev-local").hidden = !cal;
+    }
+    saving = false; $("ev-save").disabled = $("ev-local").disabled = false;
+    render();
+  });
+}
+$("ev-form").onsubmit = e => { e.preventDefault(); saveEvent(false); };
+$("ev-local").onclick = () => saveEvent(true);
 
 // ---------- gestos ----------
 // Arrastar para cima ou para baixo no mês abre o dia inteiro; no dia aberto, arrastar para baixo (no topo) volta.
@@ -678,7 +805,8 @@ let toastTimer;
 function toast(t) { $("toast").textContent = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").textContent = "", 2800); }
 addEventListener("pointerdown", () => { if (!history.state?.guard) history.pushState({ guard: 1 }, ""); }, true);
 function back() {
-  if (!$("find").hidden) $("find").hidden = true;
+  if (!$("new-ev").hidden) closeForm();
+  else if (!$("find").hidden) $("find").hidden = true;
   else if (!$("drawer").hidden) $("drawer").hidden = true;
   else if (full) setFull(false);
   else if (view !== "mes" || sel !== today()) { view = "mes"; sel = today(); render(); }

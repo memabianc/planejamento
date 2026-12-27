@@ -9,7 +9,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 <header>
@@ -44,10 +44,30 @@
  <div class="bar"><button type="button" id="close" aria-label="Fechar busca">‹</button><input id="q" type="search" placeholder="Buscar" aria-label="Buscar"></div>
  <div id="results"></div>
 </div>
+<div id="new-ev" hidden>
+ <form id="ev-form" autocomplete="off" novalidate>
+  <div class="top"><button type="button" id="ev-cancel">Cancelar</button><strong>Novo evento</strong><button id="ev-save">Salvar</button></div>
+  <input id="ev-title" maxlength="300" placeholder="Título" aria-label="Título">
+  <div class="box">
+   <label class="line">Dia inteiro <input type="checkbox" id="ev-allday" role="switch"></label>
+   <label class="line">Data <input type="date" id="ev-date"></label>
+   <div id="ev-times">
+    <label class="line">Começa <input type="time" id="ev-start"></label>
+    <label class="line">Termina <input type="time" id="ev-end"></label>
+    <p id="ev-next" hidden>Termina no dia seguinte.</p>
+   </div>
+   <label class="line" id="ev-taskline">Tarefa para marcar (☐) <input type="checkbox" id="ev-task" role="switch"></label>
+  </div>
+  <fieldset class="box"><legend>Categoria</legend><div id="ev-cats"></div></fieldset>
+  <textarea id="ev-notes" rows="4" maxlength="2000" placeholder="Anotações" aria-label="Anotações"></textarea>
+  <p id="ev-error" role="alert"></p>
+  <button type="button" id="ev-local" hidden>Salvar só no app</button>
+ </form>
+</div>
 <div id="toast" role="status"></div>
 <script src="config.js"></script>
 <script src="https://accounts.google.com/gsi/client" async></script>
-<script src="moon.js?v=4" defer></script>
-<script src="app.js?v=4" defer></script>
+<script src="moon.js?v=5" defer></script>
+<script src="app.js?v=5" defer></script>
 </body>
 </html>

@@ -674,7 +674,9 @@ function render() {
   if (view === "agenda") placeAgenda(keepList); else root.scrollTop = was === view ? rootTop : 0;
   $("now").firstElementChild.textContent = String(at(today()).getDate());
   $("add").hidden = view === "ano";
-  $("new").placeholder = view === "rotina" ? "Novo hábito ou lista" : "Adic. em " + short(sel) + ".";
+  $("tocal").hidden = view === "mes";
+  $("add").classList.toggle("side", view !== "mes");
+  $("new").placeholder = view === "rotina" ? "Novo hábito" : view === "mes" ? "Adic. em " + short(sel) + "." : "Novo evento";
   for (const b of $("drawer").querySelectorAll("[data-v]")) b.setAttribute("aria-current", b.dataset.v === view);
   $("wx-on").textContent = wx?.lat ? "Atualizar o clima" : "Mostrar o clima";
   calFor(sel);
@@ -710,6 +712,7 @@ $("login").onclick = () => {
 $("now").onclick = () => { if (view !== "agenda" && view !== "rotina") view = "mes"; full = false; sel = today(); jump = true; render(); };
 $("title").onclick = () => { view = "ano"; full = false; render(); };
 
+$("tocal").onclick = () => { view = "mes"; full = false; render(); };
 $("menu").onclick = () => { $("drawer").hidden = false; };
 $("drawer").onclick = e => {
   const b = e.target.closest("button");

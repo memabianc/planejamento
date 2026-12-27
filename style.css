@@ -141,6 +141,11 @@ fieldset.box{padding:14px 16px}
 #add input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--fg);font:inherit;font-size:16.5px}
 #add input::placeholder{color:#cfcfcf}
 #add button{font-size:32px;font-weight:200;line-height:1;width:40px;height:40px}
+#tocal{position:fixed;left:12px;bottom:16px;display:flex;align-items:center;gap:9px;height:56px;padding:0 20px 0 17px;border-radius:30px;background:#2f6fe0;color:#fff;font-weight:700;font-size:15.5px;box-shadow:0 4px 18px #000}
+#tocal span{font-size:28px;font-weight:400;line-height:1;margin-top:-4px}
+#tocal[hidden]{display:none}
+#add.side{left:auto;right:12px;transform:none;width:min(272px,calc(100vw - 182px));padding-left:18px}
+#add.side input{font-size:15.5px}
 
 /* menu e busca */
 #drawer{position:fixed;inset:0;background:#000a;z-index:5}
@@ -203,7 +208,7 @@ footer{color:var(--mut);font-size:12px;padding:12px 6px}
  .mes .wxday{display:inline-flex}
  .cal{flex:1;overflow-y:auto}
  #day{flex:none;width:390px;overflow-y:auto}
- #add{left:auto;right:59px;transform:none}
+ #add,#add.side{left:auto;right:59px;transform:none}
  #tabs{display:none}
  #week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;align-items:start}
  .col{display:block;min-width:0}

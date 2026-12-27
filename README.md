@@ -7,6 +7,6 @@ Marcas de feito e itens novos vivem numa planilha "Planejamento (app)" no Google
 e no Drive o app só enxerga arquivos que ele mesmo criou (permissão `drive.file`).
 
 - `config.js`: ID do cliente OAuth do Google.
-- `app.js`: calendário (mês, dia, agenda em lista, semana, ano, busca); `moon.js`: fases da lua calculadas no aparelho.
+- `app.js`: calendário (mês, dia, agenda em lista, rotina (hábitos e listas), semana, ano, busca); `moon.js`: fases da lua calculadas no aparelho.
 - Previsão do tempo (opcional): [Open-Meteo](https://open-meteo.com/), com a localização arredondada.
 - Publicação: GitHub Pages, branch `main`, pasta raiz.

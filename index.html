@@ -9,7 +9,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <header>
@@ -30,6 +30,7 @@
  <nav>
   <button type="button" data-v="mes">Mês</button>
   <button type="button" data-v="agenda">Agenda</button>
+  <button type="button" data-v="rotina">Rotina</button>
   <button type="button" data-v="semana">Semana</button>
   <button type="button" data-v="ano">Ano</button>
   <hr>
@@ -44,7 +45,7 @@
  <div class="bar"><button type="button" id="close" aria-label="Fechar busca">‹</button><input id="q" type="search" placeholder="Buscar" aria-label="Buscar"></div>
  <div id="results"></div>
 </div>
-<div id="new-ev" hidden>
+<div id="new-ev" class="sheet" hidden>
  <form id="ev-form" autocomplete="off" novalidate>
   <div class="top"><button type="button" id="ev-cancel">Cancelar</button><strong>Novo evento</strong><button id="ev-save">Salvar</button></div>
   <input id="ev-title" maxlength="300" placeholder="Título" aria-label="Título">
@@ -64,10 +65,27 @@
   <button type="button" id="ev-local" hidden>Salvar só no app</button>
  </form>
 </div>
+<div id="rot" class="sheet" hidden>
+ <form id="rot-form" autocomplete="off" novalidate>
+  <div class="top"><button type="button" id="rot-cancel">Cancelar</button><strong id="rot-head"></strong><button id="rot-save">Salvar</button></div>
+  <input id="rot-name" class="field" maxlength="100" placeholder="Nome" aria-label="Nome">
+  <textarea id="rot-items" class="field" rows="6" maxlength="3000" placeholder="Itens da lista, um por linha. Deixe vazio se for só um hábito." aria-label="Itens da lista"></textarea>
+  <fieldset class="box"><legend>Quais dias</legend>
+   <div class="chips" id="rot-when"></div>
+   <div class="chips" id="rot-week"></div>
+   <input id="rot-month" inputmode="text" placeholder="Ex.: 1, 15" aria-label="Dias do mês">
+  </fieldset>
+  <input id="rot-time" class="field" maxlength="30" placeholder="Horário (opcional)" aria-label="Horário">
+  <fieldset class="box"><legend>Cor</legend><div class="chips" id="rot-cats"></div></fieldset>
+  <label class="box line">Pausada (não aparece sozinha) <input type="checkbox" id="rot-pause" role="switch"></label>
+  <p id="rot-error" class="err" role="alert"></p>
+  <button type="button" id="rot-del" class="pill" hidden>Apagar</button>
+ </form>
+</div>
 <div id="toast" role="status"></div>
 <script src="config.js"></script>
 <script src="https://accounts.google.com/gsi/client" async></script>
-<script src="moon.js?v=5" defer></script>
-<script src="app.js?v=5" defer></script>
+<script src="moon.js?v=6" defer></script>
+<script src="app.js?v=6" defer></script>
 </body>
 </html>

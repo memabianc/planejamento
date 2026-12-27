@@ -9,7 +9,9 @@ const FILE = "Planejamento (app)";
 const TABS = {
   semanas: ["id", "periodo", "fim", "luas", "rodape"],
   dias: ["data", "semana", "nome", "tag", "lua"],
-  itens: ["id", "semana", "data", "tipo", "cat", "hora", "titulo", "sub", "mesa", "alerta", "feito", "ordem", "apagado"]
+  itens: ["id", "semana", "data", "tipo", "cat", "hora", "titulo", "sub", "mesa", "alerta", "feito", "ordem", "apagado"],
+  rotina: ["id", "nome", "cat", "dias", "hora", "itens", "pausada", "ordem", "apagado"],
+  feitos: ["id", "data", "rotina", "marcados", "mostrar"]
 };
 const COL_FEITO = "K", COL_APAGADO = "M";
 const CATS = ["est", "tre", "ali", "cas", "com"];
@@ -23,7 +25,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
 };
 
-let data = store.get("data") || { semanas: [], dias: [], itens: [] };
+let data = { semanas: [], dias: [], itens: [], rotina: [], feitos: [], ...store.get("data") };
 let token = store.get("token");
 let sheetId = store.get("sheetId");
 const clients = {};
@@ -78,12 +80,25 @@ async function findOrCreate() {
   return made.spreadsheetId;
 }
 
+async function ensureTabs() {
+  const meta = await api(`${SHEETS}/${sheetId}?fields=sheets.properties.title`);
+  const have = meta.sheets.map(x => x.properties.title), missing = Object.keys(TABS).filter(t => !have.includes(t));
+  if (!missing.length) return false;
+  await api(`${SHEETS}/${sheetId}:batchUpdate`, "POST", { requests: missing.map(title => ({ addSheet: { properties: { title } } })) });
+  for (const t of missing) await api(`${SHEETS}/${sheetId}/values/${t}!A1?valueInputOption=RAW`, "PUT", { values: [TABS[t]] });
+  return true;
+}
+
 async function load() {
   if (!sheetId) { sheetId = await findOrCreate(); store.set("sheetId", sheetId); }
   const ranges = Object.keys(TABS).map(t => "ranges=" + t).join("&");
   let res;
   try { res = await api(`${SHEETS}/${sheetId}/values:batchGet?${ranges}&valueRenderOption=FORMATTED_VALUE`); }
-  catch (e) { if (e.status === 404) { sheetId = null; store.set("sheetId", null); return load(); } throw e; }
+  catch (e) {
+    if (e.status === 404) { sheetId = null; store.set("sheetId", null); return load(); }
+    if (e.status === 400 && await ensureTabs()) return load();
+    throw e;
+  }
   Object.keys(TABS).forEach((t, i) => {
     const [head = [], ...rows] = res.valueRanges[i].values || [];
     data[t] = rows.filter(r => r[0]).map(r => Object.fromEntries(head.map((h, j) => [h, r[j] ?? ""])));
@@ -376,6 +391,12 @@ function dayPanel(date, list) {
   line.append(w);
   if (moon) line.append(el("span", null, moon.icon + " " + moon.name));
   if (deskMins(list)) line.append(el("span", "mesa", "Mesa " + fmt(deskMins(list))));
+  const routines = routinesFor(date);
+  if (routines.length) {
+    const b = el("button", "link", "Rotina " + routines.filter(r => progress(r, date).all).length + "/" + routines.length + " ›"); b.type = "button";
+    b.onclick = () => { view = "rotina"; full = false; sel = date; render(); };
+    line.append(b);
+  }
   panel.append(head, line, eventsOf(list));
   return panel;
 }
@@ -417,6 +438,122 @@ function renderMonth(root) {
   clip.append(monthGrid(sel, items));
   cal.append(wd, clip);
   root.append(cal, dayPanel(sel, items[sel] || []));
+}
+
+// ---------- aba Rotina: hábitos e listas do dia ----------
+const itemsOf = r => String(r.itens || "").split("\n").map(x => x.trim()).filter(Boolean);
+const feitoOf = (rid, date) => data.feitos.find(f => f.id === rid + "@" + date);
+const marksOf = f => new Set(String(f?.marcados || "").split("\n").filter(Boolean));
+const activeRoutines = () => data.rotina.filter(r => !yes(r.apagado)).sort((a, b) => (+a.ordem || 0) - (+b.ordem || 0));
+function onDay(r, date) {
+  const [kind, list = ""] = String(r.dias || "todos").split(":"), d = at(date);
+  if (kind === "todos") return true;
+  if (kind === "sem") return list.split(",").includes(String(d.getDay()));
+  if (kind === "mes") return list.split(",").map(Number).includes(d.getDate());
+  return false; // manual: só nos dias em que for colocada
+}
+function routinesFor(date) {
+  return activeRoutines().filter(r => {
+    const show = feitoOf(r.id, date)?.mostrar;
+    return show === "1" || (show !== "0" && !yes(r.pausada) && onDay(r, date));
+  });
+}
+// um hábito sem itens conta como um item só
+function progress(r, date) {
+  const items = itemsOf(r), marked = marksOf(feitoOf(r.id, date));
+  const total = items.length || 1, done = items.length ? items.filter(i => marked.has(i)).length : Math.min(marked.size, 1);
+  return { items, marked, total, done, all: done === total };
+}
+const DAY_LETTERS = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+function daysText(r) {
+  const [kind, list = ""] = String(r.dias || "todos").split(":");
+  const text = kind === "sem" ? list.split(",").map(n => DAY_LETTERS[+n]).join(", ") : kind === "mes" ? "dia " + list.split(",").join(" e ") : kind === "manual" ? "só quando eu escolher" : "todos os dias";
+  return text + (yes(r.pausada) ? " · pausada" : "");
+}
+
+async function putRow(tab, row) {
+  const ids = await api(`${SHEETS}/${sheetId}/values/${tab}!A:A`);
+  const n = (ids.values || []).findIndex(r => r[0] === row.id) + 1;
+  const values = [TABS[tab].map(k => row[k] ?? "")];
+  if (n) await api(`${SHEETS}/${sheetId}/values/${tab}!A${n}?valueInputOption=RAW`, "PUT", { values });
+  else await api(`${SHEETS}/${sheetId}/values/${tab}:append?valueInputOption=RAW`, "POST", { values });
+}
+function upsert(tab, row) {
+  const i = data[tab].findIndex(x => x.id === row.id);
+  if (i < 0) data[tab].push(row); else data[tab][i] = row;
+}
+// marca na tela na hora e grava em seguida
+const latest = {};
+function saveRow(tab, row) {
+  upsert(tab, row); latest[tab + row.id] = row;
+  store.set("data", data); render();
+  run(async () => {
+    await putRow(tab, row);
+    if (latest[tab + row.id] === row) upsert(tab, row); // uma atualização no meio não desfaz a marca
+  });
+}
+function setDay(r, date, patch) {
+  saveRow("feitos", { id: r.id + "@" + date, data: date, rotina: r.id, marcados: "", mostrar: "", ...feitoOf(r.id, date), ...patch });
+}
+function mark(r, date, item) {
+  const marked = marksOf(feitoOf(r.id, date));
+  if (!marked.delete(item)) marked.add(item);
+  setDay(r, date, { marcados: [...marked].join("\n") });
+}
+
+const opened = new Set(); // listas abertas na tela
+function routineCard(r, date) {
+  const p = progress(r, date), open = opened.has(r.id), card = el("div", "rcard " + colorOf(r) + (p.all ? " done" : ""));
+  const head = el("div", "rhead"), main = el("button", "rmain"), more = el("button", "rmore", "⋯"), check = el("button", "rcheck", p.all ? "✓" : "");
+  main.type = more.type = check.type = "button";
+  const t = el("span", "tx"), sub = [p.items.length ? p.done + "/" + p.total : "", r.hora].filter(Boolean).join(" · ");
+  t.append(el("b", null, r.nome)); if (sub) t.append(el("small", null, sub));
+  main.append(el("span", "ricon", [...r.nome][0].toUpperCase()), t);
+  const flip = () => { opened.has(r.id) ? opened.delete(r.id) : opened.add(r.id); render(); };
+  const all = () => setDay(r, date, { marcados: p.all ? "" : (p.items.length ? p.items : ["✓"]).join("\n") });
+  main.onclick = p.items.length ? flip : all;
+  main.setAttribute("aria-expanded", open);
+  more.setAttribute("aria-label", "Opções de " + r.nome); more.onclick = flip;
+  check.setAttribute("aria-label", (p.all ? "Desmarcar " : "Marcar tudo em ") + r.nome); check.setAttribute("aria-pressed", p.all); check.onclick = all;
+  head.append(main, more, check); card.append(head);
+  if (!open) return card;
+  for (const item of p.items) {
+    const on = p.marked.has(item), b = el("button", "sub-item" + (on ? " on" : "")); b.type = "button"; b.setAttribute("aria-pressed", on);
+    b.append(el("i", null, on ? "✓" : ""), el("span", null, item)); b.onclick = () => mark(r, date, item);
+    card.append(b);
+  }
+  const foot = el("div", "rfoot"), edit = el("button", "link", "Editar"), hide = el("button", "link", "Tirar deste dia");
+  edit.type = hide.type = "button";
+  edit.onclick = () => openRoutine(r);
+  hide.onclick = () => setDay(r, date, { mostrar: "0" });
+  foot.append(edit, hide); card.append(foot);
+  return card;
+}
+function renderRoutine(root) {
+  const date = sel, list = routinesFor(date);
+  $("title").textContent = date === today() ? "Hoje" : cap(DAY_LETTERS[at(date).getDay()]) + ", " + short(date);
+  const strip = el("div", "rdays");
+  for (let i = -3; i <= 3; i++) {
+    const d = addDays(date, i), b = el("button", (i === 0 ? "sel" : "") + (d === today() ? " today" : "")); b.type = "button"; b.dataset.date = d;
+    b.append(el("small", null, cap(DAY_LETTERS[at(d).getDay()])), el("b", null, String(at(d).getDate())));
+    b.onclick = () => { sel = d; render(); };
+    strip.append(b);
+  }
+  root.append(strip);
+  for (const r of list) root.append(routineCard(r, date));
+  if (!list.length) root.append(el("p", "empty", activeRoutines().length ? "Nada na rotina deste dia" : "Sua rotina ainda está vazia. Toque em + para criar."));
+  const others = activeRoutines().filter(r => !list.includes(r));
+  if (!others.length) return;
+  root.append(el("h4", null, "Colocar neste dia"));
+  for (const r of others) {
+    const row = el("div", "other " + colorOf(r)), add = el("button", "oadd"), edit = el("button", "link", "Editar");
+    add.type = edit.type = "button";
+    const t = el("span", "tx"); t.append(el("b", null, r.nome), el("small", null, daysText(r)));
+    add.append(el("span", "ricon", "+"), t); add.setAttribute("aria-label", "Colocar " + r.nome + " neste dia");
+    add.onclick = () => { opened.add(r.id); setDay(r, date, { mostrar: "1" }); };
+    edit.onclick = () => openRoutine(r);
+    row.append(add, edit); root.append(row);
+  }
 }
 
 // ---------- aba Agenda: lista corrida ----------
@@ -532,12 +669,12 @@ function render() {
   }
   root.textContent = ""; root.style.transform = ""; root.dataset.view = view; document.body.dataset.view = view;
   root.className = view + (full && view === "mes" ? " dia" : "");
-  ({ mes: renderMonth, semana: renderWeek, agenda: renderAgenda, ano: renderYear })[view](root);
+  ({ mes: renderMonth, semana: renderWeek, agenda: renderAgenda, rotina: renderRoutine, ano: renderYear })[view](root);
   if (keep && $("day")?.dataset.date === keep.date) $("day").scrollTop = keep.top;
   if (view === "agenda") placeAgenda(keepList); else root.scrollTop = was === view ? rootTop : 0;
   $("now").firstElementChild.textContent = String(at(today()).getDate());
   $("add").hidden = view === "ano";
-  $("new").placeholder = "Adic. em " + short(sel) + ".";
+  $("new").placeholder = view === "rotina" ? "Novo hábito ou lista" : "Adic. em " + short(sel) + ".";
   for (const b of $("drawer").querySelectorAll("[data-v]")) b.setAttribute("aria-current", b.dataset.v === view);
   $("wx-on").textContent = wx?.lat ? "Atualizar o clima" : "Mostrar o clima";
   calFor(sel);
@@ -551,6 +688,7 @@ function monthDay(y, m) {
 }
 function nextSel(n) {
   const d = at(sel);
+  if (view === "rotina") return addDays(sel, n);
   if (view === "semana" || (view === "mes" && full && !desktop())) return addDays(sel, 7 * n);
   if (view === "mes") return monthDay(d.getFullYear(), d.getMonth() + n);
   return monthDay(d.getFullYear() + n, d.getMonth());
@@ -569,7 +707,7 @@ $("login").onclick = () => {
   if (!tokenOk() || token.cal) return refresh();
   refresh(login()).then(() => { if (tokenOk() && !token.cal) $("msg").textContent = "Para ver sua agenda, marque a caixa do Google Agenda na tela do Google."; });
 };
-$("now").onclick = () => { if (view !== "agenda") view = "mes"; full = false; sel = today(); jump = true; render(); };
+$("now").onclick = () => { if (view !== "agenda" && view !== "rotina") view = "mes"; full = false; sel = today(); jump = true; render(); };
 $("title").onclick = () => { view = "ano"; full = false; render(); };
 
 $("menu").onclick = () => { $("drawer").hidden = false; };
@@ -632,7 +770,70 @@ function openForm(title) {
   if (!title) $("ev-title").focus();
 }
 const closeForm = () => { $("new-ev").hidden = true; $("ev-title").blur(); };
-$("add").onsubmit = e => { e.preventDefault(); openForm($("new").value.trim()); };
+$("add").onsubmit = e => { e.preventDefault(); view === "rotina" ? openRoutine(null, $("new").value.trim()) : openForm($("new").value.trim()); };
+
+// ---------- ficha de hábito ou lista ----------
+const WHEN = { todos: "Todos os dias", sem: "Dias da semana", mes: "Dias do mês", manual: "Só quando eu escolher" };
+function chip(box, type, name, value, text, cls) {
+  const label = el("label", "chip " + (cls || "plain")), input = el("input");
+  input.type = type; input.name = name; input.value = value;
+  label.append(input, el("span", null, text)); $(box).append(label);
+}
+for (const [k, text] of Object.entries(WHEN)) chip("rot-when", "radio", "when", k, text);
+DAY_LETTERS.forEach((text, n) => chip("rot-week", "checkbox", "wd", n, cap(text)));
+for (const [k, text] of Object.entries(CAT_NAMES)) chip("rot-cats", "radio", "rcat", k, text, k);
+let editing = null;
+function whenState() {
+  const kind = $("rot-when").querySelector(":checked").value;
+  $("rot-week").hidden = kind !== "sem"; $("rot-month").hidden = kind !== "mes";
+}
+$("rot-when").onchange = whenState;
+function openRoutine(r, name) {
+  editing = r;
+  $("rot-form").reset();
+  const [kind, list = ""] = String(r?.dias || "todos").split(":");
+  $("rot-head").textContent = r ? "Editar" : "Novo hábito ou lista";
+  $("rot-name").value = r ? r.nome : name || "";
+  $("rot-items").value = r ? itemsOf(r).join("\n") : "";
+  $("rot-when").querySelector(`[value="${kind in WHEN ? kind : "todos"}"]`).checked = true;
+  if (kind === "sem") for (const n of list.split(",")) { const c = $("rot-week").querySelector(`[value="${n}"]`); if (c) c.checked = true; }
+  $("rot-month").value = kind === "mes" ? list : "";
+  $("rot-time").value = r?.hora || "";
+  $("rot-cats").querySelector(`[value="${r ? colorOf(r) : "com"}"]`).checked = true;
+  $("rot-pause").checked = yes(r?.pausada);
+  $("rot-del").hidden = !r; $("rot-del").textContent = "Apagar"; delete $("rot-del").dataset.sure;
+  $("rot-error").textContent = "";
+  whenState();
+  $("rot").hidden = false; $("rot").scrollTop = 0; $("new").blur();
+  if (!r && !name) $("rot-name").focus();
+}
+const closeRoutine = () => { $("rot").hidden = true; $("rot-name").blur(); $("rot-items").blur(); };
+$("rot-cancel").onclick = closeRoutine;
+$("rot-form").onsubmit = e => {
+  e.preventDefault();
+  const nome = $("rot-name").value.trim(), kind = $("rot-when").querySelector(":checked").value;
+  const week = [...$("rot-week").querySelectorAll(":checked")].map(c => c.value);
+  const month = [...new Set(($("rot-month").value.match(/\d+/g) || []).map(Number).filter(n => n >= 1 && n <= 31))];
+  const missing = !nome ? "Escreva um nome." : kind === "sem" && !week.length ? "Escolha os dias da semana." : kind === "mes" && !month.length ? "Escreva os dias do mês, como 1, 15." : "";
+  $("rot-error").textContent = missing;
+  if (missing) return;
+  const items = [...new Set($("rot-items").value.split("\n").map(x => x.trim()).filter(Boolean))];
+  saveRow("rotina", {
+    id: editing?.id || "r" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), nome,
+    cat: $("rot-cats").querySelector(":checked").value,
+    dias: kind === "sem" ? "sem:" + week.join(",") : kind === "mes" ? "mes:" + month.join(",") : kind,
+    hora: $("rot-time").value.trim(), itens: items.join("\n"), pausada: $("rot-pause").checked ? "1" : "",
+    ordem: editing?.ordem || String(Date.now()), apagado: ""
+  });
+  $("new").value = "";
+  closeRoutine();
+};
+$("rot-del").onclick = () => {
+  const b = $("rot-del");
+  if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = "Apagar mesmo?"; return; }
+  saveRow("rotina", { ...editing, apagado: "1" });
+  closeRoutine();
+};
 $("ev-cancel").onclick = closeForm;
 $("ev-allday").onchange = formState;
 $("ev-start").oninput = () => { if ($("ev-start").value) $("ev-end").value = clock((minutes($("ev-start").value) + duration) % 1440); formState(); };
@@ -805,7 +1006,8 @@ let toastTimer;
 function toast(t) { $("toast").textContent = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").textContent = "", 2800); }
 addEventListener("pointerdown", () => { if (!history.state?.guard) history.pushState({ guard: 1 }, ""); }, true);
 function back() {
-  if (!$("new-ev").hidden) closeForm();
+  if (!$("rot").hidden) closeRoutine();
+  else if (!$("new-ev").hidden) closeForm();
   else if (!$("find").hidden) $("find").hidden = true;
   else if (!$("drawer").hidden) $("drawer").hidden = true;
   else if (full) setFull(false);

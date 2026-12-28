@@ -35,11 +35,14 @@ let wx = store.get("wx"); // clima: {lat, lon, at, days}
 
 // ---------- login ----------
 const tokenOk = () => token && token.exp > Date.now() + 60000;
+let pending = null, autoOff = false; // pedido em andamento; autoOff: a janela foi fechada, não insistir
 function login(write) {
-  // precisa ser chamado direto de um toque, senão o navegador bloqueia a janela
-  return new Promise((resolve, reject) => {
+  if (pending && (pending.write || !write)) return pending.promise;
+  // precisa vir de um toque, senão o navegador bloqueia a janela
+  const promise = new Promise((resolve, reject) => {
     if (!window.google?.accounts) return reject(new Error("Sem internet ou o Google ainda está carregando. Tente de novo."));
-    waiting = { resolve, reject };
+    const before = pending && waiting; // um pedido maior substitui o anterior, que termina junto
+    waiting = { resolve: () => { before?.resolve(); resolve(); }, reject: e => { before?.reject(e); reject(e); } };
     const scope = [SCOPE, CAL_SCOPE, ...(write ? [CAL_WRITE] : [])].join(" ");
     const client = clients[scope] ||= google.accounts.oauth2.initTokenClient({
       client_id: window.CLIENT_ID, scope,
@@ -52,9 +55,22 @@ function login(write) {
       },
       error_callback: () => waiting.reject(new Error("A janela de entrada do Google foi fechada ou bloqueada."))
     });
-    client.requestAccessToken({ prompt: "" });
+    // com a conta já indicada, o Google pula a escolha de conta
+    const me = (store.get("cals") || []).find(c => c.primary)?.id;
+    client.requestAccessToken({ prompt: "", ...(me && { login_hint: me }) });
   });
+  const mine = pending = { promise, write };
+  promise.then(() => { autoOff = false; }, () => { autoOff = true; }).finally(() => { if (pending === mine) pending = null; });
+  return promise;
 }
+// A entrada vale uma hora: renova no primeiro toque depois de vencer, sem precisar achar o botão.
+addEventListener("click", () => {
+  // espera o toque fazer o que tinha que fazer (marcar, salvar), que já pede a entrada se precisar
+  setTimeout(() => {
+    if (autoOff || pending || tokenOk() || !sheetId || !window.CLIENT_ID || !window.google?.accounts || navigator.onLine === false) return;
+    refresh(login());
+  });
+}, true);
 const canWrite = () => tokenOk() && !!token.write;
 const ensure = () => tokenOk() ? Promise.resolve() : login();
 
